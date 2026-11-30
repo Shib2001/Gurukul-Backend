@@ -1,0 +1,70 @@
+from typing import Literal
+from uuid import UUID
+
+from pydantic import BaseModel, Field
+
+
+class ClassroomSessionCreateRequest(BaseModel):
+    subject: Literal["Mathematics"] = "Mathematics"
+    grade_level: str = Field(min_length=1, max_length=40)
+
+
+class ClassroomCatalogData(BaseModel):
+    subject: Literal["Mathematics"] = "Mathematics"
+    teacher_name: str = "Math Teacher"
+
+
+class ClassroomCitation(BaseModel):
+    document_id: UUID
+    document_title: str
+    page_number: int | None = None
+    excerpt: str | None = None
+
+
+class ClassroomMCQOption(BaseModel):
+    id: str
+    text: str
+
+
+class ClassroomMCQData(BaseModel):
+    id: UUID
+    question: str
+    options: list[ClassroomMCQOption]
+
+
+class ClassroomMessageData(BaseModel):
+    id: UUID
+    role: Literal["student", "teacher"]
+    content: str
+    citations: list[ClassroomCitation] = []
+    mcq: ClassroomMCQData | None = None
+    lesson_topic: str
+    lesson_position: int
+
+
+class ClassroomSessionData(BaseModel):
+    id: UUID
+    subject: str
+    grade_level: str
+    teacher_name: str
+    lesson_topic: str
+    lesson_position: int
+    status: str
+
+
+class CreateMessageRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+class SubmitMCQRequest(BaseModel):
+    option_id: str = Field(min_length=1, max_length=10)
+    idempotency_key: str = Field(min_length=8, max_length=100)
+
+
+class SubmitMCQData(BaseModel):
+    mcq_id: UUID
+    is_correct: bool
+    explanation: str
+    next_lesson_topic: str
+    next_lesson_position: int

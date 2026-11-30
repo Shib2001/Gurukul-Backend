@@ -16,6 +16,12 @@ from gurukul_be.models.identity import (
     StudentProfile,
     User,
 )
+from gurukul_be.models.classroom import (
+    ClassroomMCQ,
+    ClassroomMCQAnswer,
+    ClassroomMessage,
+    ClassroomSession,
+)
 
 # This import also loads the model definitions. That matters when a tool such as Alembic needs to discover the tables registered with SQLAlchemy.
 __all__ = [
@@ -29,4 +35,8 @@ __all__ = [
     "Subject",
     "TeacherBot",
     "User",
+    "ClassroomSession",
+    "ClassroomMessage",
+    "ClassroomMCQ",
+    "ClassroomMCQAnswer",
 ]

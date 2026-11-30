@@ -27,6 +27,14 @@ services:
       retries: 10
     restart: unless-stopped
 
+  qdrant:
+    image: qdrant/qdrant:v1.15.4
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - qdrant_data:/qdrant/storage
+    restart: unless-stopped
+
   backend:
     build:
       context: .
@@ -78,5 +86,6 @@ services:
 
 volumes:
   postgres_data:
+  qdrant_data:
   caddy_data:
   caddy_config:
