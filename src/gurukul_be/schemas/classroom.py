@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 class ClassroomSessionCreateRequest(BaseModel):
     subject: Literal["Mathematics"] = "Mathematics"
-    grade_level: str = Field(min_length=1, max_length=40)
+    grade_level: str = Field(pattern=r"^(?:[1-9]|10)$")
 
 
 class ClassroomCatalogData(BaseModel):
@@ -15,10 +15,12 @@ class ClassroomCatalogData(BaseModel):
 
 
 class ClassroomCitation(BaseModel):
-    document_id: UUID
+    source_id: str | None = None
+    document_id: str
     document_title: str
     page_number: int | None = None
     excerpt: str | None = None
+    lesson_title: str | None = None
 
 
 class ClassroomMCQOption(BaseModel):

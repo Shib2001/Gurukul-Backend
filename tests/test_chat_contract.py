@@ -5,13 +5,18 @@ from uuid import uuid4
 
 import httpx
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gurukul_be.core.config import Settings
 from gurukul_be.integrations.ai_client import AIServiceError, run_ai_chat
-from gurukul_be.main import app
+from gurukul_be.main import (
+    ai_service_error_handler,
+    app,
+    validation_error_handler,
+)
 from gurukul_be.models.chat import Conversation, Message
 from gurukul_be.models.identity import User
 from gurukul_be.schemas.conversations import ChatTurnResponse, MessageCreateRequest
@@ -225,6 +230,84 @@ async def test_ai_client_maps_provider_error_envelope() -> None:
 
     assert error.value.code == "AI_POLICY_BLOCKED"
     assert error.value.status_code == 422
+    assert error.value.request_id == "req_test_001"
+
+
+@pytest.mark.asyncio
+async def test_ai_client_preserves_retryable_provider_unavailable_error() -> None:
+    def provider_unavailable(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            503,
+            json={
+                "error": {
+                    "code": "AI_PROVIDER_UNAVAILABLE",
+                    "message": "The AI provider is temporarily unavailable.",
+                    "retryable": True,
+                    "request_id": "req_test_503",
+                }
+            },
+            request=request,
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(provider_unavailable)
+    ) as client:
+        with pytest.raises(AIServiceError) as error:
+            await run_ai_chat(
+                valid_ai_request(),
+                client,
+                Settings.model_validate({"AI_SERVICE_TIMEOUT_SECONDS": 1}),
+            )
+
+    assert error.value.code == "AI_PROVIDER_UNAVAILABLE"
+    assert error.value.status_code == 503
+    assert error.value.retryable is True
+    assert error.value.request_id == "req_test_503"
+
+
+@pytest.mark.asyncio
+async def test_ai_service_error_handler_preserves_upstream_status_and_request_id() -> None:
+    error = AIServiceError(
+        "The AI provider returned an invalid response.",
+        code="AI_INTERNAL_ERROR",
+        status_code=502,
+        retryable=False,
+        request_id="req_test_502",
+    )
+
+    response = await ai_service_error_handler(Request({"type": "http"}), error)
+    body = json.loads(response.body)
+
+    assert response.status_code == 502
+    assert body["errors"] == [
+        {
+            "code": "AI_INTERNAL_ERROR",
+            "message": "The AI provider returned an invalid response.",
+            "retryable": False,
+            "request_id": "req_test_502",
+        }
+    ]
+
+
+@pytest.mark.asyncio
+async def test_json_validation_error_reports_body_offset() -> None:
+    exception = RequestValidationError(
+        [{"loc": ("body", 50), "msg": "JSON decode error", "type": "json_invalid"}]
+    )
+
+    response = await validation_error_handler(
+        Request({"type": "http"}), exception
+    )
+    body = json.loads(response.body)
+
+    assert response.status_code == 422
+    assert body["errors"] == [
+        {
+            "field": "body",
+            "message": "Malformed JSON at character 50",
+            "code": "json_invalid",
+        }
+    ]
 
 
 @pytest.mark.asyncio

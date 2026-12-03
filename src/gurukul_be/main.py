@@ -11,6 +11,7 @@ from gurukul_be.api.responses import success_response
 from gurukul_be.api.v1.auth import router as auth_router
 from gurukul_be.api.v1.classroom import router as classroom_router
 from gurukul_be.core.config import get_settings
+from gurukul_be.integrations.ai_client import AIServiceError
 from gurukul_be.schemas.common import ApiResponse, HealthData, RootData
 
 logger = logging.getLogger(__name__)
@@ -30,14 +31,34 @@ def _status_message(status_code: int) -> str:
 async def validation_error_handler(
     request: Request, exception: RequestValidationError
 ) -> JSONResponse:
-    errors = [
-        {
-            "field": ".".join(str(part) for part in error["loc"] if part != "body"),
-            "message": error["msg"],
-            "code": error["type"],
-        }
-        for error in exception.errors()
-    ]
+    errors = []
+    for error in exception.errors():
+        if error["type"] == "json_invalid":
+            offset = next(
+                (part for part in error["loc"] if isinstance(part, int)),
+                None,
+            )
+            errors.append(
+                {
+                    "field": "body",
+                    "message": (
+                        f"Malformed JSON at character {offset}"
+                        if offset is not None
+                        else "Malformed JSON"
+                    ),
+                    "code": error["type"],
+                }
+            )
+            continue
+        errors.append(
+            {
+                "field": ".".join(
+                    str(part) for part in error["loc"] if part != "body"
+                ),
+                "message": error["msg"],
+                "code": error["type"],
+            }
+        )
     return JSONResponse(
         status_code=422,
         content={
@@ -45,6 +66,29 @@ async def validation_error_handler(
             "message": _status_message(422),
             "detail": "Request validation failed",
             "errors": errors,
+        },
+    )
+
+
+@app.exception_handler(AIServiceError)
+async def ai_service_error_handler(
+    request: Request, exception: AIServiceError
+) -> JSONResponse:
+    message = str(exception)
+    return JSONResponse(
+        status_code=exception.status_code,
+        content={
+            "status_code": exception.status_code,
+            "message": _status_message(exception.status_code),
+            "detail": message,
+            "errors": [
+                {
+                    "code": exception.code,
+                    "message": message,
+                    "retryable": exception.retryable,
+                    "request_id": exception.request_id,
+                }
+            ],
         },
     )
 

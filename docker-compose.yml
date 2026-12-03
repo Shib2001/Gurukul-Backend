@@ -45,8 +45,11 @@ services:
       PORT: 8000
       DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-gurukul}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-gurukul}
       REDIS_URL: redis://redis:6379/0
+      AI_SERVICE_URL: ${AI_SERVICE_DOCKER_URL:-http://host.docker.internal:8001}
     ports:
       - "${API_PORT:-8000}:8000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       postgres:
         condition: service_healthy

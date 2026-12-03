@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from gurukul_be.api.responses import success_response
 from gurukul_be.api.v1.auth import get_current_student
 from gurukul_be.db.session import get_db
+from gurukul_be.integrations.ai_client import AIServiceError
 from gurukul_be.models.classroom import ClassroomMessage, ClassroomSession
 from gurukul_be.models.identity import User
 from gurukul_be.schemas.classroom import (
@@ -106,6 +107,8 @@ async def send_message(
             request.message,
             request.idempotency_key,
         )
+    except AIServiceError:
+        raise
     except RuntimeError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
     return success_response(result, status.HTTP_200_OK)

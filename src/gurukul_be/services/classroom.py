@@ -1,6 +1,6 @@
 import json
 import uuid
-from typing import Any
+from typing import Any, Literal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -13,6 +13,13 @@ from gurukul_be.models.classroom import (
     ClassroomSession,
 )
 from gurukul_be.models.identity import User
+from gurukul_be.schemas.internal_ai import (
+    AIChatLimits,
+    AIChatMessage,
+    AIChatRunRequest,
+    AIChatRunResponse,
+    AIStudentContext,
+)
 
 
 async def get_or_create_session(
@@ -49,27 +56,25 @@ async def get_or_create_session(
     await session.refresh(classroom)
 
     greeting = await create_chat_run(
-        {
-            "idempotency_key": f"greeting-{classroom.id}",
-            "conversation_id": str(classroom.id),
-            "student_id": str(user.id),
-            "student_message": "",
-            "subject": "Mathematics",
-            "grade_level": grade_level,
-            "lesson_topic": "Introduction",
-            "lesson_position": 0,
-            "history": [],
-        }
+        _build_ai_request(
+            user,
+            classroom,
+            operation="lesson_start",
+            idempotency_key=f"greeting-{classroom.id}",
+            messages=[],
+        )
     )
     session.add(
         ClassroomMessage(
             session_id=classroom.id,
             role="teacher",
-            content=str(greeting.get("answer", "Hello! I am your Mathematics teacher.")),
-            citations=json.dumps(greeting.get("citations", [])),
+            content=greeting.content.text,
+            citations=json.dumps(greeting.citations),
             status="completed",
         )
     )
+    classroom.lesson_topic = greeting.lesson_progress.topic
+    classroom.lesson_position = 1
     await session.commit()
     await session.refresh(classroom)
     return classroom
@@ -105,44 +110,27 @@ async def create_student_message(
 
     history = await _load_history(session, classroom.id)
     result = await create_chat_run(
-        {
-            "idempotency_key": idempotency_key,
-            "conversation_id": str(classroom.id),
-            "student_id": str(user.id),
-            "student_message": content,
-            "subject": "Mathematics",
-            "grade_level": classroom.grade_level,
-            "lesson_topic": classroom.lesson_topic,
-            "lesson_position": classroom.lesson_position,
-            "history": history,
-        }
+        _build_ai_request(
+            user,
+            classroom,
+            operation="lesson_turn",
+            idempotency_key=f"classroom:{classroom.id}:{idempotency_key}",
+            messages=history,
+        )
     )
 
     teacher_message = ClassroomMessage(
         session_id=classroom.id,
         role="teacher",
-        content=str(result.get("answer", "")),
-        citations=json.dumps(result.get("citations", [])),
+        content=result.content.text,
+        citations=json.dumps(result.citations),
         status="completed",
     )
     session.add(teacher_message)
     await session.flush()
 
-    mcq_data = result.get("mcq")
     mcq: ClassroomMCQ | None = None
-    if isinstance(mcq_data, dict):
-        mcq = ClassroomMCQ(
-            session_id=classroom.id,
-            message_id=teacher_message.id,
-            question=str(mcq_data["question"]),
-            options=json.dumps(mcq_data["options"]),
-            correct_option_id=str(mcq_data["correct_option_id"]),
-            explanation=str(mcq_data.get("explanation", "")),
-        )
-        session.add(mcq)
-
-    classroom.lesson_topic = str(result.get("lesson_topic", classroom.lesson_topic))
-    classroom.lesson_position = int(result.get("lesson_position", classroom.lesson_position))
+    _apply_lesson_progress(classroom, result)
     await session.commit()
     await session.refresh(teacher_message)
     if mcq is not None:
@@ -206,15 +194,70 @@ async def submit_mcq(
     }
 
 
-async def _load_history(session: AsyncSession, session_id: uuid.UUID) -> list[dict[str, str]]:
+async def _load_history(
+    session: AsyncSession, session_id: uuid.UUID
+) -> list[AIChatMessage]:
     result = await session.execute(
         select(ClassroomMessage)
         .where(ClassroomMessage.session_id == session_id)
-        .order_by(ClassroomMessage.created_at.asc())
-        .limit(40)
+        .order_by(ClassroomMessage.created_at.desc())
+        .limit(12)
     )
-    messages = result.scalars().all()
-    return [{"role": message.role, "content": message.content} for message in messages]
+    messages = list(reversed(result.scalars().all()))
+    return [
+        AIChatMessage(
+            role="assistant" if message.role == "teacher" else "user",
+            content=message.content,
+            created_at=message.created_at,
+        )
+        for message in messages[-12:]
+    ]
+
+
+def _build_ai_request(
+    user: User,
+    classroom: ClassroomSession,
+    *,
+    operation: Literal["lesson_start", "lesson_turn"],
+    idempotency_key: str,
+    messages: list[AIChatMessage],
+) -> AIChatRunRequest:
+    lesson_start = operation == "lesson_start"
+    return AIChatRunRequest(
+        request_id=f"req_{uuid.uuid4().hex}",
+        idempotency_key=idempotency_key,
+        operation=operation,
+        user_ref=str(user.id),
+        conversation_ref=str(classroom.id),
+        teacher_bot_id="teacher_math",
+        subject_id="subject_math",
+        student_context=AIStudentContext(
+            grade_level=classroom.grade_level,
+            language=(user.profile.preferred_language if user.profile else "en"),
+        ),
+        messages=messages,
+        lesson_state=(
+            None
+            if lesson_start
+            else {
+                "topic": classroom.lesson_topic,
+                "phase": "checking_understanding",
+                "understanding": "not_assessed",
+                "next_action": "ask_question",
+            }
+        ),
+        limits=AIChatLimits(),
+    )
+
+
+def _apply_lesson_progress(
+    classroom: ClassroomSession,
+    result: AIChatRunResponse,
+) -> None:
+    if result.model.logical_route == "off_topic_fallback":
+        return
+    classroom.lesson_topic = result.lesson_progress.topic
+    classroom.lesson_position += 1
 
 
 def _message_result(

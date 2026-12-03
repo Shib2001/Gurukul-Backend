@@ -1,30 +1,95 @@
-from typing import Any
-
 import httpx
+from pydantic import ValidationError
 
-from gurukul_be.core.config import get_settings
+from gurukul_be.core.config import Settings, get_settings
+from gurukul_be.schemas.internal_ai import (
+    AIChatRunRequest,
+    AIChatRunResponse,
+    AIErrorResponse,
+)
 
 
 class AIServiceError(RuntimeError):
-    pass
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: str = "AI_PROVIDER_UNAVAILABLE",
+        status_code: int = 503,
+        retryable: bool = True,
+        request_id: str | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = status_code
+        self.retryable = retryable
+        self.request_id = request_id
 
 
-async def create_chat_run(payload: dict[str, Any]) -> dict[str, Any]:
-    settings = get_settings()
+async def run_ai_chat(
+    request: AIChatRunRequest,
+    client: httpx.AsyncClient,
+    settings: Settings | None = None,
+) -> AIChatRunResponse:
+    service_settings = settings or get_settings()
     try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(30.0)) as client:
-            response = await client.post(
-                f"{settings.AI_SERVICE_URL.rstrip('/')}/internal/v1/chat/runs",
-                headers={
-                    "X-AI-Service-Key": settings.AI_SERVICE_AUTH_KEY,
-                    "Idempotency-Key": str(payload["idempotency_key"]),
-                },
-                json=payload,
-            )
-            response.raise_for_status()
-            result = response.json()
-            if not isinstance(result, dict):
-                raise AIServiceError("Invalid AI service response")
-            return result
-    except (httpx.HTTPError, ValueError) as error:
-        raise AIServiceError("AI service is unavailable") from error
+        response = await client.post(
+            f"{service_settings.AI_SERVICE_URL.rstrip('/')}/internal/v1/chat/runs",
+            headers={
+                "Authorization": f"Bearer {service_settings.AI_SERVICE_AUTH_KEY}",
+                "X-Request-ID": request.request_id,
+                "Idempotency-Key": request.idempotency_key,
+            },
+            json=request.model_dump(mode="json"),
+            timeout=httpx.Timeout(service_settings.AI_SERVICE_TIMEOUT_SECONDS),
+        )
+    except httpx.TimeoutException as error:
+        raise AIServiceError(
+            "The AI service timed out",
+            code="AI_PROVIDER_TIMEOUT",
+            status_code=504,
+            request_id=request.request_id,
+        ) from error
+    except httpx.RequestError as error:
+        raise AIServiceError(
+            "The AI service is unavailable",
+            request_id=request.request_id,
+        ) from error
+
+    if response.is_error:
+        try:
+            error_response = AIErrorResponse.model_validate(response.json())
+        except (ValueError, ValidationError):
+            raise AIServiceError(
+                "The AI service returned an invalid error response",
+                code="AI_INTERNAL_ERROR",
+                status_code=502,
+                retryable=False,
+                request_id=request.request_id,
+            ) from None
+        raise AIServiceError(
+            error_response.error.message,
+            code=error_response.error.code,
+            status_code=response.status_code,
+            retryable=error_response.error.retryable,
+            request_id=error_response.error.request_id or request.request_id,
+        )
+
+    try:
+        return AIChatRunResponse.model_validate(response.json())
+    except (ValueError, ValidationError) as error:
+        raise AIServiceError(
+            "The AI service returned an invalid response",
+            code="AI_INTERNAL_ERROR",
+            status_code=502,
+            retryable=False,
+            request_id=request.request_id,
+        ) from error
+
+
+async def create_chat_run(request: AIChatRunRequest) -> AIChatRunResponse:
+    settings = get_settings()
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.AI_SERVICE_TIMEOUT_SECONDS)
+    ) as client:
+        return await run_ai_chat(request, client, settings)
