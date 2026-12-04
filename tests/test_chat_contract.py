@@ -136,7 +136,7 @@ def test_ai_contract_rejects_invalid_grade(grade_level: str) -> None:
 
 def test_ai_contract_rejects_output_budget_over_the_shared_limit() -> None:
     with pytest.raises(ValidationError):
-        AIChatLimits(max_output_tokens=701, deadline_ms=20_000)
+        AIChatLimits(max_output_tokens=1801, deadline_ms=20_000)
 
 
 def test_ai_contract_rejects_unbounded_assistant_response() -> None:
@@ -266,7 +266,9 @@ async def test_ai_client_preserves_retryable_provider_unavailable_error() -> Non
 
 
 @pytest.mark.asyncio
-async def test_ai_service_error_handler_preserves_upstream_status_and_request_id() -> None:
+async def test_ai_service_error_handler_logs_details_and_preserves_response(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     error = AIServiceError(
         "The AI provider returned an invalid response.",
         code="AI_INTERNAL_ERROR",
@@ -275,9 +277,23 @@ async def test_ai_service_error_handler_preserves_upstream_status_and_request_id
         request_id="req_test_502",
     )
 
-    response = await ai_service_error_handler(Request({"type": "http"}), error)
+    request = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/classroom/sessions",
+        }
+    )
+    with caplog.at_level("ERROR", logger="gurukul_be.main"):
+        response = await ai_service_error_handler(request, error)
     body = json.loads(response.body)
 
+    assert (
+        "AI service request failed "
+        "(method=POST, path=/api/v1/classroom/sessions, status_code=502, "
+        "code=AI_INTERNAL_ERROR, retryable=False, request_id=req_test_502): "
+        "The AI provider returned an invalid response."
+    ) in caplog.text
     assert response.status_code == 502
     assert body["errors"] == [
         {

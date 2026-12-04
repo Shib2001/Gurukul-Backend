@@ -1,4 +1,6 @@
+import json
 import uuid
+from collections import defaultdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -9,7 +11,12 @@ from gurukul_be.api.responses import success_response
 from gurukul_be.api.v1.auth import get_current_student
 from gurukul_be.db.session import get_db
 from gurukul_be.integrations.ai_client import AIServiceError
-from gurukul_be.models.classroom import ClassroomMessage, ClassroomSession
+from gurukul_be.models.classroom import (
+    ClassroomMCQ,
+    ClassroomMCQAnswer,
+    ClassroomMessage,
+    ClassroomSession,
+)
 from gurukul_be.models.identity import User
 from gurukul_be.schemas.classroom import (
     ClassroomCatalogData,
@@ -22,6 +29,10 @@ from gurukul_be.schemas.classroom import (
 )
 from gurukul_be.schemas.common import ApiResponse
 from gurukul_be.services.classroom import (
+    IdempotencyKeyReuseError,
+    LessonEndGenerationError,
+    LessonEndNotAvailableError,
+    LessonQuizPendingError,
     create_student_message,
     get_or_create_session,
     submit_mcq,
@@ -53,6 +64,7 @@ async def open_session(
             "teacher_name": classroom.teacher_name,
             "lesson_topic": classroom.lesson_topic,
             "lesson_position": classroom.lesson_position,
+            "interaction_state": classroom.interaction_state,
             "status": classroom.status,
         },
         status.HTTP_200_OK,
@@ -75,15 +87,59 @@ async def get_history(
         .order_by(ClassroomMessage.created_at.asc())
         .limit(200)
     )
+    history_messages = list(result.scalars().all())
+    message_ids = [message.id for message in history_messages]
+    mcqs_by_message_id: dict[uuid.UUID, list[dict[str, object]]] = defaultdict(list)
+    if message_ids:
+        mcqs = list(
+            (
+                await db.execute(
+                    select(ClassroomMCQ)
+                    .where(ClassroomMCQ.message_id.in_(message_ids))
+                    .order_by(ClassroomMCQ.created_at.asc())
+                )
+            ).scalars().all()
+        )
+        mcq_ids = [mcq.id for mcq in mcqs]
+        answers_by_mcq_id: dict[uuid.UUID, ClassroomMCQAnswer] = {}
+        if mcq_ids:
+            answers_by_mcq_id = {
+                answer.mcq_id: answer
+                for answer in (
+                    await db.execute(
+                        select(ClassroomMCQAnswer).where(
+                            ClassroomMCQAnswer.student_id == user.id,
+                            ClassroomMCQAnswer.mcq_id.in_(mcq_ids),
+                        )
+                    )
+                ).scalars().all()
+            }
+        for mcq in mcqs:
+            answer = answers_by_mcq_id.get(mcq.id)
+            if mcq.message_id is None:
+                continue
+            mcqs_by_message_id[mcq.message_id].append(
+                {
+                    "id": mcq.id,
+                    "question": mcq.question,
+                    "options": json.loads(mcq.options),
+                    "status": mcq.status,
+                    "selected_option_id": (
+                        answer.selected_option_id if answer is not None else None
+                    ),
+                    "is_correct": answer.is_correct if answer is not None else None,
+                }
+            )
     messages = [
         {
             "id": message.id,
             "role": message.role,
             "content": message.content,
+            "mcqs": mcqs_by_message_id.get(message.id, []),
             "lesson_topic": classroom.lesson_topic,
             "lesson_position": classroom.lesson_position,
         }
-        for message in result.scalars().all()
+        for message in history_messages
     ]
     return success_response(messages, status.HTTP_200_OK)
 
@@ -107,6 +163,17 @@ async def send_message(
             request.message,
             request.idempotency_key,
         )
+    except IdempotencyKeyReuseError as error:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail=str(error),
+        ) from error
+    except LessonQuizPendingError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except LessonEndNotAvailableError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except LessonEndGenerationError as error:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, detail=str(error)) from error
     except AIServiceError:
         raise
     except RuntimeError as error:
@@ -127,11 +194,22 @@ async def answer_mcq(
 ) -> dict[str, object]:
     await _get_owned_session(db, user, session_id)
     try:
-        result = await submit_mcq(db, user, mcq_id, request.option_id)
+        result = await submit_mcq(
+            db,
+            user,
+            session_id,
+            mcq_id,
+            request.option_id,
+            request.idempotency_key,
+        )
     except LookupError as error:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(error)) from error
     except PermissionError as error:
         raise HTTPException(status.HTTP_403_FORBIDDEN, str(error)) from error
+    except IdempotencyKeyReuseError as error:
+        raise HTTPException(status.HTTP_409_CONFLICT, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(error)) from error
     return success_response(result, status.HTTP_200_OK)
 
 

@@ -75,6 +75,17 @@ async def ai_service_error_handler(
     request: Request, exception: AIServiceError
 ) -> JSONResponse:
     message = str(exception)
+    logger.error(
+        "AI service request failed "
+        "(method=%s, path=%s, status_code=%s, code=%s, retryable=%s, request_id=%s): %s",
+        request.scope.get("method", "unknown"),
+        request.scope.get("path", "unknown"),
+        exception.status_code,
+        exception.code,
+        exception.retryable,
+        exception.request_id or "unknown",
+        message,
+    )
     return JSONResponse(
         status_code=exception.status_code,
         content={
@@ -113,7 +124,12 @@ async def http_error_handler(
 async def unexpected_error_handler(
     request: Request, exception: Exception
 ) -> JSONResponse:
-    logger.exception("Unhandled request error", exc_info=exception)
+    logger.exception(
+        "Unhandled request error (method=%s, path=%s)",
+        request.scope.get("method", "unknown"),
+        request.scope.get("path", "unknown"),
+        exc_info=exception,
+    )
     return JSONResponse(
         status_code=500,
         content={

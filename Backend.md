@@ -2584,9 +2584,18 @@ until the backend has approved it and the AI index has completed successfully.
 4. The AI service retrieves approved PDF chunks matching subject and grade.
 5. The AI service produces a grade-appropriate lesson, citations, and optional MCQ.
 6. The backend stores teacher/student messages and lesson position.
-7. The student answers the MCQ.
-8. The backend verifies the answer and stores the result.
-9. The AI service may explain the result, but it never changes the score.
+7. A separate student question pauses lesson progress. The AI answers using
+   grade-scoped Mathematics material, asks whether the answer helped and whether
+   the student wants to continue, and the backend persists that interaction
+   state.
+8. When the student confirms, the AI continues from the saved lesson position.
+9. After the lesson is completed from PDF-backed material, the AI returns MCQs.
+   The student answers them and the backend verifies and stores the results.
+10. The AI service may explain quiz results, but it never changes the score.
+11. At lesson position 5 or later, the student can send `end lesson` to request
+    the quiz. Earlier requests return HTTP 409 with the current position. The
+    quiz contains four or five questions based on the concepts discussed and
+    the approved PDF material.
 
 ### 26.6 Database tables
 

@@ -32,6 +32,9 @@ class ClassroomMCQData(BaseModel):
     id: UUID
     question: str
     options: list[ClassroomMCQOption]
+    status: Literal["pending", "answered"]
+    selected_option_id: str | None = None
+    is_correct: bool | None = None
 
 
 class ClassroomMessageData(BaseModel):
@@ -39,7 +42,7 @@ class ClassroomMessageData(BaseModel):
     role: Literal["student", "teacher"]
     content: str
     citations: list[ClassroomCitation] = []
-    mcq: ClassroomMCQData | None = None
+    mcqs: list[ClassroomMCQData] = Field(default_factory=list)
     lesson_topic: str
     lesson_position: int
 
@@ -51,6 +54,7 @@ class ClassroomSessionData(BaseModel):
     teacher_name: str
     lesson_topic: str
     lesson_position: int
+    interaction_state: Literal["lesson", "awaiting_resume"] = "lesson"
     status: str
 
 
@@ -67,6 +71,10 @@ class SubmitMCQRequest(BaseModel):
 class SubmitMCQData(BaseModel):
     mcq_id: UUID
     is_correct: bool
+    selected_option_id: str
     explanation: str
+    quiz_completed: bool
+    correct_answers: int = Field(ge=0)
+    total_questions: int = Field(ge=1)
     next_lesson_topic: str
     next_lesson_position: int
