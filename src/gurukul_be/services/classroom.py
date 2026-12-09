@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from typing import Any, Literal
 
@@ -22,6 +23,7 @@ from gurukul_be.schemas.internal_ai import (
 )
 
 END_LESSON_MIN_POSITION = 5
+logger = logging.getLogger(__name__)
 
 
 class IdempotencyKeyReuseError(Exception):
@@ -169,7 +171,7 @@ async def create_student_message(
             select(ClassroomMCQ.id).where(
                 ClassroomMCQ.session_id == classroom.id,
                 ClassroomMCQ.status == "pending",
-            )
+            ).limit(1)
         )
     ).scalar_one_or_none()
     if pending_quiz is not None:
@@ -196,17 +198,30 @@ async def create_student_message(
     await session.flush()
 
     history = await _load_history(session, classroom.id)
-    result = await create_chat_run(
-        _build_ai_request(
-            user,
-            classroom,
-            operation="lesson_turn",
-            idempotency_key=f"classroom:{classroom.id}:{idempotency_key}",
-            messages=history,
-            end_lesson_requested=end_lesson_requested,
-        )
+    ai_request = _build_ai_request(
+        user,
+        classroom,
+        operation="lesson_turn",
+        idempotency_key=f"classroom:{classroom.id}:{idempotency_key}",
+        messages=history,
+        end_lesson_requested=end_lesson_requested,
     )
-    if end_lesson_requested and result.lesson_progress.phase != "completed":
+    result = await create_chat_run(ai_request)
+    if end_lesson_requested and (
+        result.lesson_progress.phase != "completed"
+        or not 4 <= len(result.mcqs) <= 5
+    ):
+        logger.warning(
+            "AI did not complete a requested classroom lesson "
+            "(request_id=%s, session_id=%s, lesson_position=%s, "
+            "phase=%s, next_action=%s, mcq_count=%s)",
+            ai_request.request_id,
+            classroom.id,
+            classroom.lesson_position,
+            result.lesson_progress.phase,
+            result.lesson_progress.next_action,
+            len(result.mcqs),
+        )
         await session.rollback()
         raise LessonEndGenerationError(
             "The AI couldn't generate the lesson quiz. Please try again with a "
@@ -437,7 +452,11 @@ def _build_ai_request(
 
 
 def _is_end_lesson_command(content: str) -> bool:
-    return content.strip().casefold().rstrip(".!?").strip() == "end lesson"
+    normalized = " ".join(
+        "".join(character if character.isalnum() else " " for character in content.casefold())
+        .split()
+    )
+    return normalized in {"end lesson", "end the lesson"}
 
 
 def _apply_lesson_progress(

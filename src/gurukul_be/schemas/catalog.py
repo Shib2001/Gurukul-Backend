@@ -1,8 +1,11 @@
+from uuid import UUID
+
 from pydantic import BaseModel
 
 
 class TeacherResponse(BaseModel):
     id: str
+    subject_id: UUID
     display_name: str
     description: str
     min_grade: int
@@ -12,7 +15,7 @@ class TeacherResponse(BaseModel):
 
 
 class SubjectResponse(BaseModel):
-    id: str
+    id: UUID
     slug: str
     name: str
     description: str
@@ -21,10 +24,10 @@ class SubjectResponse(BaseModel):
 
 class TeacherSummary(BaseModel):
     id: str
-    subject_id: str
+    subject_id: UUID
     display_name: str
 
 
 class SubjectSummary(BaseModel):
-    id: str
+    id: UUID
     name: str

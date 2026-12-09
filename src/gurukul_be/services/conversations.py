@@ -56,10 +56,10 @@ def _conversation_response(
 ) -> ConversationResponse:
     return ConversationResponse(
         id=conversation.id,
-        subject=SubjectSummary(id=subject.id, name=subject.name),
+        subject=SubjectSummary(id=subject.public_id, name=subject.name),
         teacher=TeacherSummary(
             id=teacher.id,
-            subject_id=teacher.subject_id,
+            subject_id=subject.public_id,
             display_name=teacher.display_name,
         ),
         title=conversation.title,
@@ -140,9 +140,10 @@ def _raise_saved_failure(
     )
 
 
-def _teacher_response(teacher: TeacherBot) -> TeacherResponse:
+def _teacher_response(teacher: TeacherBot, subject_id: UUID) -> TeacherResponse:
     return TeacherResponse(
         id=teacher.id,
+        subject_id=subject_id,
         display_name=teacher.display_name,
         description=teacher.description,
         min_grade=teacher.min_grade,
@@ -164,11 +165,11 @@ async def list_subjects(session: AsyncSession) -> list[SubjectResponse]:
     )
     return [
         SubjectResponse(
-            id=subject.id,
+            id=subject.public_id,
             slug=subject.slug,
             name=subject.name,
             description=subject.description,
-            teacher=_teacher_response(teacher),
+            teacher=_teacher_response(teacher, subject.public_id),
         )
         for subject, teacher in result.all()
     ]
@@ -189,13 +190,21 @@ async def create_conversation(
     if existing_conversation is not None:
         return await _existing_lesson_start(session, existing_conversation, request)
 
-    teacher = await session.scalar(
-        select(TeacherBot)
-        .join(Subject, TeacherBot.subject_id == Subject.id)
-        .where(
-            TeacherBot.subject_id == request.subject_id,
-            TeacherBot.status == "enabled",
+    subject = await session.scalar(
+        select(Subject).where(
+            Subject.public_id == request.subject_id,
             Subject.status == "published",
+        )
+    )
+    if subject is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="The selected subject is not available",
+        )
+    teacher = await session.scalar(
+        select(TeacherBot).where(
+            TeacherBot.subject_id == subject.id,
+            TeacherBot.status == "enabled",
         )
     )
     if teacher is None:
@@ -203,13 +212,7 @@ async def create_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The selected subject is not available",
         )
-    subject = await session.get(Subject, teacher.subject_id)
-    if subject is None or subject.status != "published":
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="The selected subject is not available",
-        )
-    if teacher.id != "teacher_math" or subject.id != "subject_math":
+    if teacher.id != "teacher_math" or subject.slug != "mathematics":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="The first lesson slice currently supports Mathematics only",
@@ -305,10 +308,12 @@ async def _existing_lesson_start(
     teacher = await session.scalar(
         select(TeacherBot).where(TeacherBot.id == conversation.teacher_bot_id)
     )
-    subject = await session.get(Subject, request.subject_id)
-    if teacher is None or subject is None:
+    if teacher is None:
         raise RuntimeError("Persisted conversation catalog records are missing")
-    if teacher.subject_id != request.subject_id:
+    subject = await session.get(Subject, teacher.subject_id)
+    if subject is None:
+        raise RuntimeError("Persisted conversation catalog records are missing")
+    if subject.public_id != request.subject_id:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="client_conversation_id was already used for a different subject",
@@ -609,7 +614,7 @@ async def submit_chat_message(
             status_code=status.HTTP_409_CONFLICT,
             detail="The teacher for this conversation is no longer available",
         )
-    if teacher.id != "teacher_math" or subject.id != "subject_math":
+    if teacher.id != "teacher_math" or subject.slug != "mathematics":
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="This chat slice currently supports the Mathematics teacher only",

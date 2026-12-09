@@ -1,3 +1,6 @@
+import logging
+from collections.abc import AsyncIterator
+
 import httpx
 from pydantic import ValidationError
 
@@ -7,6 +10,16 @@ from gurukul_be.schemas.internal_ai import (
     AIChatRunResponse,
     AIErrorResponse,
 )
+
+logger = logging.getLogger(__name__)
+
+
+async def get_ai_http_client() -> AsyncIterator[httpx.AsyncClient]:
+    settings = get_settings()
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(settings.AI_SERVICE_TIMEOUT_SECONDS)
+    ) as client:
+        yield client
 
 
 class AIServiceError(RuntimeError):
@@ -60,6 +73,14 @@ async def run_ai_chat(
         try:
             error_response = AIErrorResponse.model_validate(response.json())
         except (ValueError, ValidationError):
+            logger.error(
+                "AI service returned an unrecognized error response "
+                "(request_id=%s, status_code=%s, content_type=%s, body_bytes=%s)",
+                request.request_id,
+                response.status_code,
+                response.headers.get("content-type", "unknown"),
+                len(response.content),
+            )
             raise AIServiceError(
                 "The AI service returned an invalid error response",
                 code="AI_INTERNAL_ERROR",
@@ -78,6 +99,22 @@ async def run_ai_chat(
     try:
         return AIChatRunResponse.model_validate(response.json())
     except (ValueError, ValidationError) as error:
+        if isinstance(error, ValidationError):
+            issues = [
+                f"{'.'.join(str(part) for part in issue['loc']) or '<root>'}:"
+                f"{issue['type']}"
+                for issue in error.errors(include_input=False)
+            ]
+            diagnostic = ", ".join(issues)
+        else:
+            diagnostic = "response body is not valid JSON"
+        logger.error(
+            "AI service returned an invalid success response "
+            "(request_id=%s, status_code=%s, diagnostic=%s)",
+            request.request_id,
+            response.status_code,
+            diagnostic,
+        )
         raise AIServiceError(
             "The AI service returned an invalid response",
             code="AI_INTERNAL_ERROR",

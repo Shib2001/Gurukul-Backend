@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -34,6 +35,7 @@ from gurukul_be.services.classroom import (
     IdempotencyKeyReuseError,
     LessonEndGenerationError,
     LessonEndNotAvailableError,
+    LessonQuizPendingError,
     _apply_lesson_progress,
     _build_ai_request,
     _message_result,
@@ -42,6 +44,44 @@ from gurukul_be.services.classroom import (
 )
 
 client = TestClient(app)
+
+
+@pytest.mark.asyncio
+async def test_pending_quiz_check_only_selects_one_pending_mcq() -> None:
+    def scalar_result(value: object) -> SimpleNamespace:
+        return SimpleNamespace(scalar_one_or_none=lambda: value)
+
+    session_db = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=[
+                scalar_result(None),
+                scalar_result(uuid4()),
+            ]
+        ),
+        add=Mock(),
+        flush=AsyncMock(),
+    )
+    classroom = ClassroomSession(
+        id=uuid4(),
+        student_id=uuid4(),
+        grade_level="5",
+        lesson_topic="Fractions",
+        lesson_position=5,
+    )
+
+    with pytest.raises(LessonQuizPendingError, match="Answer the current lesson quiz"):
+        await create_student_message(
+            cast(AsyncSession, session_db),
+            User(id=classroom.student_id),
+            classroom,
+            "I am ready to continue.",
+            "message-key-0001",
+        )
+
+    pending_mcq_query = session_db.execute.call_args_list[1].args[0]
+    assert pending_mcq_query._limit_clause is not None
+    session_db.add.assert_not_called()
+    session_db.flush.assert_not_awaited()
 
 
 def test_classroom_catalog() -> None:
@@ -286,8 +326,10 @@ def test_public_quiz_message_does_not_expose_answer_key() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["End lesson!", "end the lesson"])
 async def test_end_lesson_command_saves_ai_quiz_at_position_five(
     monkeypatch: pytest.MonkeyPatch,
+    command: str,
 ) -> None:
     import gurukul_be.services.classroom as classroom_service
 
@@ -376,7 +418,7 @@ async def test_end_lesson_command_saves_ai_quiz_at_position_five(
         session,
         User(id=student_id),
         classroom,
-        "End lesson!",
+        command,
         "message-key-0001",
     )
 
@@ -432,6 +474,7 @@ async def test_end_lesson_command_is_rejected_before_position_five() -> None:
 @pytest.mark.asyncio
 async def test_end_lesson_command_reports_when_ai_does_not_finish_quiz(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     import gurukul_be.services.classroom as classroom_service
 
@@ -491,7 +534,10 @@ async def test_end_lesson_command_reports_when_ai_does_not_finish_quiz(
     )
     session = cast(AsyncSession, session_db)
 
-    with pytest.raises(LessonEndGenerationError, match="couldn't generate"):
+    with (
+        caplog.at_level(logging.WARNING, logger="gurukul_be.services.classroom"),
+        pytest.raises(LessonEndGenerationError, match="couldn't generate"),
+    ):
         await create_student_message(
             session,
             User(id=student_id),
@@ -502,6 +548,9 @@ async def test_end_lesson_command_reports_when_ai_does_not_finish_quiz(
 
     session_db.rollback.assert_awaited_once()
     session_db.commit.assert_not_awaited()
+    assert "AI did not complete a requested classroom lesson" in caplog.text
+    assert "phase=teaching" in caplog.text
+    assert "mcq_count=0" in caplog.text
 
 
 @pytest.mark.parametrize(

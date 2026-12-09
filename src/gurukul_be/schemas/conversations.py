@@ -10,7 +10,7 @@ from gurukul_be.schemas.catalog import SubjectSummary, TeacherSummary
 class ConversationCreateRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    subject_id: str = Field(min_length=1, max_length=50)
+    subject_id: UUID
     client_conversation_id: UUID
 
 

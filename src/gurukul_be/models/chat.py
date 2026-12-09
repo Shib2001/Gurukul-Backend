@@ -26,6 +26,13 @@ class Subject(Base):
     __tablename__ = "subjects"
 
     id: Mapped[str] = mapped_column(String(50), primary_key=True)
+    public_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True),
+        unique=True,
+        default=uuid.uuid4,
+        server_default=func.gen_random_uuid(),
+        nullable=False,
+    )
     slug: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)

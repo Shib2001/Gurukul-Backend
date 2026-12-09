@@ -419,3 +419,86 @@ Entity` for an empty or invalid update.
   session secrets in this document.
 - The authentication route definitions and schemas are the source of truth;
   update this document when their contract changes.
+
+## Planner API
+
+All planner endpoints require a student Bearer access token. Items are scoped to
+the authenticated student.
+
+### Tasks
+
+- `POST /api/v1/planner/tasks` creates a task. Body: `{"title":"Finish homework"}`.
+- `GET /api/v1/planner/tasks` lists all tasks. Optional `status` is `all`
+  (default), `active`, or `completed`.
+- `PATCH /api/v1/planner/tasks/{task_id}` edits the title and/or
+  `is_completed`. Send `{"is_completed":true}` to mark complete and
+  `{"is_completed":false}` to unmark.
+- `DELETE /api/v1/planner/tasks/{task_id}` deletes a task and returns HTTP 204.
+
+### Calendar entries
+
+Calendar entries can be created and listed. The date and optional time are
+local calendar values; no timezone conversion is performed.
+
+- `POST /api/v1/planner/calendar-items` creates an `event` or `test`:
+
+  ```json
+  {
+    "type": "test",
+    "name": "Mathematics test",
+    "date": "2026-12-19",
+    "time": "15:30:00",
+    "note": "Chapters 1-3"
+  }
+  ```
+
+  `time` and `note` are optional.
+- `GET /api/v1/planner/calendar-items` lists all the student's entries. Optional
+  `start_date` and `end_date` filter inclusively; provide both or neither, for
+  example `/api/v1/planner/calendar-items?start_date=2026-12-01&end_date=2026-12-31`.
+
+The route definitions and schemas are the source of truth; update this document
+when the planner API contract changes.
+
+## Independent MCQ Quiz API
+
+All practice endpoints require a student Bearer access token. Attempts and
+questions are private to the authenticated student and are separate from
+classroom lesson sessions. For now, only Mathematics is supported because it
+is the only subject with indexed lesson material. The requested grade must be
+supported by the subject's teacher.
+
+- `POST /api/v1/quiz/attempts` creates a quiz. `subject_id` and
+  `grade_level` are required; `question_count` is optional and defaults to 5
+  (allowed values: 1 through 10).
+  Use the UUID in the `id` field returned by `GET /api/v1/subjects`; it is
+  generated once and remains stable for that subject.
+  An invalid count returns HTTP 422 with a `question_count` error explaining
+  that the value must be from 1 to 10.
+
+  ```json
+  {
+    "subject_id": "<subject id from GET /api/v1/subjects>",
+    "grade_level": 5,
+    "question_count": 5
+  }
+  ```
+
+- `GET /api/v1/quiz/attempts/{attempt_id}` retrieves or resumes an attempt.
+  Correct answers, explanations, and hints are not included.
+- `POST /api/v1/quiz/attempts/{attempt_id}/answers` submits one answer:
+  `{"question_id":"<question-uuid>","option_id":"A"}`. Answers cannot be
+  changed after submission. The last answer completes the attempt and returns
+  the score.
+- `GET /api/v1/quiz/attempts/{attempt_id}/results` returns each selected
+  answer, the correct answer, explanation, citations, and score. It returns
+  HTTP 409 until every question has been answered.
+- `POST /api/v1/quiz/attempts/{attempt_id}/questions/{question_id}/hint`
+  returns a non-answer-revealing hint.
+- `POST /api/v1/quiz/attempts/{attempt_id}/retake` creates a new attempt
+  linked to the completed attempt. The original result is preserved. An
+  optional `question_count` (4 or 5) can override the previous count.
+
+Use the existing authenticated `GET /api/v1/subjects` endpoint to populate the
+subject selection UI. Attempt IDs and question IDs are UUIDs returned in the
+API response.
