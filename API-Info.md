@@ -471,6 +471,9 @@ supported by the subject's teacher.
 - `POST /api/v1/quiz/attempts` creates a quiz. `subject_id` and
   `grade_level` are required; `question_count` is optional and defaults to 5
   (allowed values: 1 through 10).
+  Each question gets 60 seconds. The response includes `duration_seconds`,
+  `started_at`, and `expires_at`; the timer begins after the generated quiz is
+  ready.
   Use the UUID in the `id` field returned by `GET /api/v1/subjects`; it is
   generated once and remains stable for that subject.
   An invalid count returns HTTP 422 with a `question_count` error explaining
@@ -485,19 +488,39 @@ supported by the subject's teacher.
   ```
 
 - `GET /api/v1/quiz/attempts/{attempt_id}` retrieves or resumes an attempt.
-  Correct answers, explanations, and hints are not included.
+  Correct answers, explanations, and hints are not included. It also returns
+  the timer fields, current `server_time`, and `is_expired`.
+- `POST /api/v1/quiz/attempts/{attempt_id}/submit` submits all selected answers
+  at once and immediately returns the result. Omit unanswered questions from
+  `answers`; they will be recorded as unanswered. For a timeout submission,
+  send `"timed_out": true`; the backend accepts it only after `expires_at`.
+
+  ```json
+  {
+    "answers": [
+      {
+        "question_id": "<question-uuid>",
+        "option_id": "option2"
+      }
+    ],
+    "timed_out": false
+  }
+  ```
+
 - `POST /api/v1/quiz/attempts/{attempt_id}/answers` submits one answer:
-  `{"question_id":"<question-uuid>","option_id":"A"}`. Answers cannot be
-  changed after submission. The last answer completes the attempt and returns
-  the score.
+  `{"question_id":"<question-uuid>","option_id":"A"}`. This legacy endpoint is
+  retained for compatibility; the new frontend should use the single submit
+  endpoint instead.
 - `GET /api/v1/quiz/attempts/{attempt_id}/results` returns each selected
-  answer, the correct answer, explanation, citations, and score. It returns
-  HTTP 409 until every question has been answered.
+  answer, the correct answer, explanation, citations, and score. Unanswered
+  questions have null selected answers. It returns HTTP 409 until the quiz is
+  submitted.
 - `POST /api/v1/quiz/attempts/{attempt_id}/questions/{question_id}/hint`
   returns a non-answer-revealing hint.
 - `POST /api/v1/quiz/attempts/{attempt_id}/retake` creates a new attempt
   linked to the completed attempt. The original result is preserved. An
-  optional `question_count` (4 or 5) can override the previous count.
+  optional `question_count` (1 through 10) can override the previous count;
+  the retake gets a fresh timer.
 
 Use the existing authenticated `GET /api/v1/subjects` endpoint to populate the
 subject selection UI. Attempt IDs and question IDs are UUIDs returned in the

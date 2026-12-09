@@ -1,7 +1,8 @@
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 
@@ -48,6 +49,23 @@ class PracticeAnswerCreate(BaseModel):
     option_id: str = Field(min_length=1, max_length=10)
 
 
+class PracticeSubmittedAnswer(BaseModel):
+    question_id: UUID
+    option_id: str = Field(min_length=1, max_length=10)
+
+
+class PracticeSubmitRequest(BaseModel):
+    answers: list[PracticeSubmittedAnswer] = Field(default_factory=list, max_length=10)
+    timed_out: bool = False
+
+    @model_validator(mode="after")
+    def validate_unique_questions(self) -> "PracticeSubmitRequest":
+        question_ids = [answer.question_id for answer in self.answers]
+        if len(question_ids) != len(set(question_ids)):
+            raise ValueError("Each question can only appear once in the submission.")
+        return self
+
+
 class PracticeOptionData(BaseModel):
     id: str
     text: str
@@ -69,6 +87,11 @@ class PracticeAttemptData(BaseModel):
     grade_level: int
     status: Literal["in_progress", "completed"]
     question_count: int
+    duration_seconds: int
+    started_at: datetime
+    expires_at: datetime
+    server_time: datetime
+    is_expired: bool
     answered_count: int
     score: int | None
     questions: list[PracticeQuestionData]
@@ -89,9 +112,9 @@ class PracticeQuestionResult(BaseModel):
     position: int
     question: str
     options: list[PracticeOptionData]
-    selected_option_id: str
+    selected_option_id: str | None
     correct_option_id: str
-    is_correct: bool
+    is_correct: bool | None
     explanation: str
     citations: list[dict[str, object]]
 
@@ -102,6 +125,7 @@ class PracticeResultsData(BaseModel):
     subject_name: str
     grade_level: int
     status: Literal["in_progress", "completed"]
+    completed_by_timeout: bool
     score: int | None
     total_questions: int
     answered_count: int

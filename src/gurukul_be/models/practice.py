@@ -26,6 +26,10 @@ class PracticeAttempt(Base):
             "question_count BETWEEN 1 AND 10",
             name="ck_practice_count",
         ),
+        CheckConstraint(
+            "duration_seconds > 0",
+            name="ck_practice_duration",
+        ),
         Index(
             "ix_practice_attempts_student_created",
             "student_id",
@@ -52,7 +56,17 @@ class PracticeAttempt(Base):
         String(20), default="in_progress", server_default="in_progress", nullable=False
     )
     question_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False)
+    started_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
     score: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    completed_by_timeout: Mapped[bool] = mapped_column(
+        default=False, server_default="false", nullable=False
+    )
     retake_of_id: Mapped[uuid.UUID | None] = mapped_column(
         Uuid(as_uuid=True),
         ForeignKey("practice_attempts.id", ondelete="SET NULL"),

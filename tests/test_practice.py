@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import AsyncMock
@@ -18,6 +19,8 @@ from gurukul_be.schemas.practice import (
     PracticeAnswerCreate,
     PracticeAttemptCreate,
     PracticeAttemptRetake,
+    PracticeSubmitRequest,
+    PracticeSubmittedAnswer,
 )
 from gurukul_be.services.conversations import list_subjects
 from gurukul_be.services.practice import (
@@ -25,6 +28,7 @@ from gurukul_be.services.practice import (
     get_attempt,
     get_results,
     submit_answer,
+    submit_attempt,
 )
 
 client = TestClient(app)
@@ -38,12 +42,23 @@ def test_practice_routes_are_registered() -> None:
     assert "/api/v1/subjects" in paths
     assert "/api/v1/quiz/attempts" in paths
     assert "/api/v1/quiz/attempts/{attempt_id}/results" in paths
+    assert "/api/v1/quiz/attempts/{attempt_id}/submit" in paths
+    assert (
+        paths["/api/v1/quiz/attempts/{attempt_id}/submit"]["post"]["responses"][
+            "200"
+        ]["description"]
+        == "Successful Response"
+    )
     assert paths["/api/v1/quiz/attempts"]["post"]["tags"] == ["quiz"]
     schemas = response.json()["components"]["schemas"]
     assert schemas["SubjectResponse"]["properties"]["id"]["format"] == "uuid"
     assert (
         schemas["PracticeAttemptCreate"]["properties"]["subject_id"]["format"]
         == "uuid"
+    )
+    assert (
+        schemas["PracticeAttemptData"]["properties"]["expires_at"]["format"]
+        == "date-time"
     )
 
 
@@ -134,6 +149,7 @@ async def test_subject_catalog_returns_persistent_uuid_ids() -> None:
 async def test_attempt_response_hides_correct_answer_and_hint_until_results() -> None:
     student_id = uuid4()
     subject_public_id = uuid4()
+    now = datetime.now(UTC)
     attempt = PracticeAttempt(
         id=uuid4(),
         student_id=student_id,
@@ -141,6 +157,9 @@ async def test_attempt_response_hides_correct_answer_and_hint_until_results() ->
         grade_level=5,
         status="in_progress",
         question_count=4,
+        duration_seconds=240,
+        started_at=now,
+        expires_at=now + timedelta(seconds=240),
         score=None,
     )
     question = PracticeQuestion(
@@ -178,6 +197,9 @@ async def test_attempt_response_hides_correct_answer_and_hint_until_results() ->
 
     assert response.questions[0].is_answered is False
     assert response.subject_id == subject_public_id
+    assert response.duration_seconds == 240
+    assert response.expires_at == now + timedelta(seconds=240)
+    assert response.is_expired is False
     assert "correct_option_id" not in response.questions[0].model_dump()
     assert "hint" not in response.questions[0].model_dump()
     assert "explanation" not in response.questions[0].model_dump()
@@ -188,6 +210,7 @@ async def test_attempt_response_hides_correct_answer_and_hint_until_results() ->
 @pytest.mark.asyncio
 async def test_last_answer_completes_attempt_and_records_score() -> None:
     student_id = uuid4()
+    now = datetime.now(UTC)
     attempt = PracticeAttempt(
         id=uuid4(),
         student_id=student_id,
@@ -195,6 +218,9 @@ async def test_last_answer_completes_attempt_and_records_score() -> None:
         grade_level=5,
         status="in_progress",
         question_count=1,
+        duration_seconds=60,
+        started_at=now,
+        expires_at=now + timedelta(seconds=60),
         score=None,
     )
     question = PracticeQuestion(
@@ -245,6 +271,10 @@ async def test_results_reveal_correct_answer_after_attempt_completion() -> None:
         grade_level=5,
         status="completed",
         question_count=1,
+        duration_seconds=60,
+        started_at=datetime.now(UTC) - timedelta(seconds=5),
+        expires_at=datetime.now(UTC) + timedelta(seconds=55),
+        completed_by_timeout=False,
         score=1,
     )
     question = PracticeQuestion(
@@ -281,6 +311,7 @@ async def test_results_reveal_correct_answer_after_attempt_completion() -> None:
     )
 
     assert results.score == 1
+    assert results.completed_by_timeout is False
     assert results.subject_id == subject_public_id
     assert results.results[0].correct_option_id == "B"
     assert results.results[0].explanation == "Adding 2 and 3 gives 5."
@@ -288,7 +319,7 @@ async def test_results_reveal_correct_answer_after_attempt_completion() -> None:
 
 
 @pytest.mark.asyncio
-async def test_results_are_unavailable_before_all_questions_are_answered() -> None:
+async def test_results_are_unavailable_before_quiz_is_submitted() -> None:
     attempt = PracticeAttempt(
         id=uuid4(),
         student_id=uuid4(),
@@ -296,6 +327,9 @@ async def test_results_are_unavailable_before_all_questions_are_answered() -> No
         grade_level=5,
         status="in_progress",
         question_count=4,
+        duration_seconds=240,
+        started_at=datetime.now(UTC),
+        expires_at=datetime.now(UTC) + timedelta(seconds=240),
         score=None,
     )
     session_db = SimpleNamespace(scalar=AsyncMock(return_value=attempt))
@@ -309,6 +343,196 @@ async def test_results_are_unavailable_before_all_questions_are_answered() -> No
 
     assert error.value.status_code == 409
     session_db.scalar.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_single_submit_scores_answers_and_preserves_unanswered_questions() -> None:
+    student_id = uuid4()
+    now = datetime.now(UTC)
+    attempt = PracticeAttempt(
+        id=uuid4(),
+        student_id=student_id,
+        subject_id="subject_math",
+        grade_level=5,
+        status="in_progress",
+        question_count=2,
+        duration_seconds=120,
+        started_at=now - timedelta(seconds=30),
+        expires_at=now + timedelta(seconds=90),
+        score=None,
+        completed_by_timeout=False,
+    )
+    questions = [
+        PracticeQuestion(
+            id=uuid4(),
+            attempt_id=attempt.id,
+            position=1,
+            question="What is 2 + 3?",
+            options=json.dumps(
+                [
+                    {"id": "A", "text": "4"},
+                    {"id": "B", "text": "5"},
+                    {"id": "C", "text": "6"},
+                    {"id": "D", "text": "7"},
+                ]
+            ),
+            correct_option_id="B",
+            hint="Add the two numbers.",
+            explanation="2 plus 3 is 5.",
+            citations="[]",
+        ),
+        PracticeQuestion(
+            id=uuid4(),
+            attempt_id=attempt.id,
+            position=2,
+            question="What is 3 + 3?",
+            options=json.dumps(
+                [
+                    {"id": "A", "text": "5"},
+                    {"id": "B", "text": "6"},
+                    {"id": "C", "text": "7"},
+                    {"id": "D", "text": "8"},
+                ]
+            ),
+            correct_option_id="B",
+            hint="Add the two numbers.",
+            explanation="3 plus 3 is 6.",
+            citations="[]",
+        ),
+    ]
+    session_db = SimpleNamespace(
+        scalar=AsyncMock(
+            side_effect=[attempt, attempt, uuid4(), "Mathematics"]
+        ),
+        scalars=AsyncMock(
+            side_effect=[
+                SimpleNamespace(all=lambda: questions),
+                SimpleNamespace(all=lambda: questions),
+            ]
+        ),
+        commit=AsyncMock(),
+    )
+
+    results = await submit_attempt(
+        cast(AsyncSession, session_db),
+        student_id,
+        attempt.id,
+        PracticeSubmitRequest(
+            answers=[
+                PracticeSubmittedAnswer(
+                    question_id=questions[0].id,
+                    option_id="B",
+                )
+            ]
+        ),
+    )
+
+    assert attempt.status == "completed"
+    assert attempt.score == 1
+    assert results.score == 1
+    assert results.answered_count == 1
+    assert results.completed_by_timeout is False
+    assert results.results[0].is_correct is True
+    assert results.results[1].selected_option_id is None
+    assert results.results[1].is_correct is None
+    session_db.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_timeout_submit_is_only_accepted_after_server_expiry() -> None:
+    attempt = PracticeAttempt(
+        id=uuid4(),
+        student_id=uuid4(),
+        subject_id="subject_math",
+        grade_level=5,
+        status="in_progress",
+        question_count=1,
+        duration_seconds=60,
+        started_at=datetime.now(UTC) - timedelta(minutes=2),
+        expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        score=None,
+    )
+    session_db = SimpleNamespace(scalar=AsyncMock(return_value=attempt))
+
+    with pytest.raises(HTTPException) as error:
+        await submit_attempt(
+            cast(AsyncSession, session_db),
+            attempt.student_id,
+            attempt.id,
+            PracticeSubmitRequest(timed_out=False),
+        )
+
+    assert error.value.status_code == 409
+    assert "Time is up" in str(error.value.detail)
+
+
+@pytest.mark.asyncio
+async def test_timeout_submission_finalizes_saved_answer_payload() -> None:
+    student_id = uuid4()
+    now = datetime.now(UTC)
+    attempt = PracticeAttempt(
+        id=uuid4(),
+        student_id=student_id,
+        subject_id="subject_math",
+        grade_level=5,
+        status="in_progress",
+        question_count=1,
+        duration_seconds=60,
+        started_at=now - timedelta(minutes=2),
+        expires_at=now - timedelta(minutes=1),
+        score=None,
+        completed_by_timeout=False,
+    )
+    question = PracticeQuestion(
+        id=uuid4(),
+        attempt_id=attempt.id,
+        position=1,
+        question="What is 2 + 3?",
+        options=json.dumps(
+            [
+                {"id": "A", "text": "4"},
+                {"id": "B", "text": "5"},
+                {"id": "C", "text": "6"},
+                {"id": "D", "text": "7"},
+            ]
+        ),
+        correct_option_id="B",
+        hint="Add the two numbers.",
+        explanation="2 plus 3 is 5.",
+        citations="[]",
+    )
+    session_db = SimpleNamespace(
+        scalar=AsyncMock(
+            side_effect=[attempt, attempt, uuid4(), "Mathematics"]
+        ),
+        scalars=AsyncMock(
+            side_effect=[
+                SimpleNamespace(all=lambda: [question]),
+                SimpleNamespace(all=lambda: [question]),
+            ]
+        ),
+        commit=AsyncMock(),
+    )
+
+    results = await submit_attempt(
+        cast(AsyncSession, session_db),
+        student_id,
+        attempt.id,
+        PracticeSubmitRequest(
+            answers=[
+                PracticeSubmittedAnswer(
+                    question_id=question.id,
+                    option_id="B",
+                )
+            ],
+            timed_out=True,
+        ),
+    )
+
+    assert attempt.status == "completed"
+    assert attempt.completed_by_timeout is True
+    assert results.completed_by_timeout is True
+    assert results.score == 1
 
 
 @pytest.mark.asyncio

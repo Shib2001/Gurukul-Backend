@@ -1,5 +1,5 @@
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
@@ -25,7 +25,10 @@ from gurukul_be.schemas.practice import (
     PracticeQuestionResult,
     PracticeResultsData,
     PracticeRetakeData,
+    PracticeSubmitRequest,
 )
+
+SECONDS_PER_QUESTION = 60
 
 
 async def create_attempt(
@@ -129,11 +132,16 @@ async def create_attempt(
                 detail="The AI service returned an incomplete practice question.",
             )
 
+    started_at = datetime.now(UTC)
+    duration_seconds = request.question_count * SECONDS_PER_QUESTION
     attempt = PracticeAttempt(
         student_id=student.id,
         subject_id=subject.id,
         grade_level=request.grade_level,
         question_count=request.question_count,
+        duration_seconds=duration_seconds,
+        started_at=started_at,
+        expires_at=started_at + timedelta(seconds=duration_seconds),
         retake_of_id=retake_of,
     )
     session.add(attempt)
@@ -183,6 +191,7 @@ async def get_attempt(
     )
     if public_subject_id is None or subject_name is None:
         raise RuntimeError("A persisted practice attempt must have a subject")
+    server_time = datetime.now(UTC)
     return PracticeAttemptData(
         id=attempt.id,
         subject_id=public_subject_id,
@@ -190,6 +199,13 @@ async def get_attempt(
         grade_level=attempt.grade_level,
         status=attempt.status,
         question_count=attempt.question_count,
+        duration_seconds=attempt.duration_seconds,
+        started_at=attempt.started_at,
+        expires_at=attempt.expires_at,
+        server_time=server_time,
+        is_expired=(
+            attempt.status == "in_progress" and attempt.expires_at <= server_time
+        ),
         answered_count=answered_count,
         score=attempt.score,
         questions=[
@@ -217,6 +233,11 @@ async def submit_answer(
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             detail="This practice attempt is already complete",
+        )
+    if attempt.expires_at <= datetime.now(UTC):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="Time is up. Submit the quiz to see your result.",
         )
     question = await session.scalar(
         select(PracticeQuestion)
@@ -272,6 +293,78 @@ async def submit_answer(
     }
 
 
+async def submit_attempt(
+    session: AsyncSession,
+    student_id: UUID,
+    attempt_id: UUID,
+    request: PracticeSubmitRequest,
+) -> PracticeResultsData:
+    attempt = await _owned_attempt(session, student_id, attempt_id, for_update=True)
+    if attempt.status == "completed":
+        return await get_results(session, student_id, attempt_id)
+
+    now = datetime.now(UTC)
+    expired = attempt.expires_at <= now
+    if request.timed_out and not expired:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="The quiz timer has not expired yet.",
+        )
+    if expired and not request.timed_out:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="Time is up. Submit the quiz as timed out to see your result.",
+        )
+
+    questions = list(
+        (
+            await session.scalars(
+                select(PracticeQuestion)
+                .where(PracticeQuestion.attempt_id == attempt.id)
+                .order_by(PracticeQuestion.position)
+                .with_for_update()
+            )
+        ).all()
+    )
+    if len(questions) != attempt.question_count:
+        raise RuntimeError("A quiz attempt must contain its configured questions")
+
+    answers_by_question = {
+        answer.question_id: answer.option_id for answer in request.answers
+    }
+    questions_by_id = {question.id: question for question in questions}
+    unknown_question_ids = set(answers_by_question) - set(questions_by_id)
+    if unknown_question_ids:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="One or more submitted questions do not belong to this quiz.",
+        )
+
+    for question in questions:
+        selected_option_id = answers_by_question.get(question.id)
+        if selected_option_id is not None:
+            options = _decode_options(question.options)
+            if selected_option_id not in {option.id for option in options}:
+                raise HTTPException(
+                    status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="A submitted option does not belong to its question.",
+                )
+        question.selected_option_id = selected_option_id
+        question.is_correct = (
+            selected_option_id == question.correct_option_id
+            if selected_option_id is not None
+            else None
+        )
+        question.answered_at = now if selected_option_id is not None else None
+
+    attempt.status = "completed"
+    attempt.completed_at = now
+    attempt.completed_by_timeout = request.timed_out
+    attempt.score = sum(question.is_correct is True for question in questions)
+    await session.commit()
+    return await get_results(session, student_id, attempt.id)
+
+
 async def get_results(
     session: AsyncSession,
     student_id: UUID,
@@ -281,7 +374,7 @@ async def get_results(
     if attempt.status != "completed":
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            detail="Results are available after every question is answered",
+            detail="Submit the quiz before requesting results.",
         )
     questions = list(
         (
@@ -292,11 +385,8 @@ async def get_results(
             )
         ).all()
     )
-    if len(questions) != attempt.question_count or any(
-        question.selected_option_id is None or question.is_correct is None
-        for question in questions
-    ):
-        raise RuntimeError("A completed practice attempt must have every answer")
+    if len(questions) != attempt.question_count:
+        raise RuntimeError("A completed quiz attempt must have all its questions")
     public_subject_id = await session.scalar(
         select(Subject.public_id).where(Subject.id == attempt.subject_id)
     )
@@ -313,7 +403,10 @@ async def get_results(
         status=attempt.status,
         score=attempt.score,
         total_questions=attempt.question_count,
-        answered_count=len(questions),
+        completed_by_timeout=attempt.completed_by_timeout,
+        answered_count=sum(
+            question.selected_option_id is not None for question in questions
+        ),
         results=[_question_result(question) for question in questions],
     )
 
@@ -333,6 +426,11 @@ async def get_hint(
     )
     if question is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail="Question not found")
+    if attempt.status == "in_progress" and attempt.expires_at <= datetime.now(UTC):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            detail="The quiz timer has expired.",
+        )
     return PracticeHintData(
         attempt_id=attempt.id,
         question_id=question.id,
@@ -409,8 +507,6 @@ def _question_count_from_database(value: int) -> int:
 
 
 def _question_result(question: PracticeQuestion) -> PracticeQuestionResult:
-    if question.selected_option_id is None or question.is_correct is None:
-        raise RuntimeError("A completed practice attempt must have every answer")
     return PracticeQuestionResult(
         id=question.id,
         position=question.position,

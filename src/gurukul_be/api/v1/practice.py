@@ -18,6 +18,7 @@ from gurukul_be.schemas.practice import (
     PracticeHintData,
     PracticeResultsData,
     PracticeRetakeData,
+    PracticeSubmitRequest,
 )
 from gurukul_be.services.practice import (
     create_attempt,
@@ -26,6 +27,7 @@ from gurukul_be.services.practice import (
     get_results,
     retake_attempt,
     submit_answer,
+    submit_attempt,
 )
 
 router = APIRouter(prefix="/quiz/attempts", tags=["quiz"])
@@ -56,8 +58,23 @@ async def get_practice_attempt(
 
 
 @router.post(
+    "/{attempt_id}/submit",
+    response_model=ApiResponse[PracticeResultsData],
+)
+async def post_submit_attempt(
+    attempt_id: UUID,
+    request: PracticeSubmitRequest,
+    student: Annotated[User, Depends(get_current_student)],
+    session: Annotated[AsyncSession, Depends(get_db)],
+) -> dict[str, object]:
+    result = await submit_attempt(session, student.id, attempt_id, request)
+    return success_response(result, status.HTTP_200_OK)
+
+
+@router.post(
     "/{attempt_id}/answers",
     response_model=ApiResponse[PracticeAnswerData],
+    deprecated=True,
 )
 async def post_answer(
     attempt_id: UUID,
