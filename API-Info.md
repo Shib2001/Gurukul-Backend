@@ -420,6 +420,43 @@ Entity` for an empty or invalid update.
 - The authentication route definitions and schemas are the source of truth;
   update this document when their contract changes.
 
+## Classroom Voice API
+
+Classroom voice output is generated on demand for a saved teacher message.
+Speech-to-text is performed by the frontend browser; there is no backend
+transcription endpoint. The OpenRouter key and TTS provider configuration stay
+in Gurukul-AI and must never be sent to the frontend.
+
+### Student voice input
+
+1. The frontend uses browser speech recognition to convert the student's speech
+   to text. Browser support and recognition behavior vary by browser.
+2. The frontend may show the transcript for correction, then sends it using the
+   existing `POST /api/v1/classroom/sessions/{session_id}/messages` request.
+3. The normal response contains the teacher message `id` and text `content`.
+
+### Play a teacher response
+
+- **Method and path:** `POST
+  /api/v1/classroom/sessions/{session_id}/messages/{message_id}/audio`
+- **Purpose:** Generate MP3 speech for a completed teacher response already
+  saved in the student's classroom session.
+- **Authentication:** Student Bearer access token. The session must belong to
+  the student, and the message must be a completed teacher message in that
+  session.
+- **Request body:** None.
+- **Success:** HTTP `200 OK`, raw audio bytes with `Content-Type: audio/mpeg`.
+  This endpoint does not return the standard JSON response envelope. The
+  frontend can play the response as an audio Blob or media source.
+- **Errors:** `404` if the session or completed teacher message is not found;
+  AI-service errors use the standard backend error envelope.
+- **Generation and storage:** Audio is generated when requested and is not
+  persisted. Requesting audio again may generate it again and incur additional
+  provider usage. Responses use `Cache-Control: private, no-store`.
+
+The internal `POST /internal/v1/audio/speech` endpoint belongs to Gurukul-AI
+and requires backend service authentication. It is not a frontend API.
+
 ## Planner API
 
 All planner endpoints require a student Bearer access token. Items are scoped to

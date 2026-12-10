@@ -11,7 +11,11 @@ from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gurukul_be.core.config import Settings
-from gurukul_be.integrations.ai_client import AIServiceError, run_ai_chat
+from gurukul_be.integrations.ai_client import (
+    AIServiceError,
+    run_ai_chat,
+    run_ai_speech,
+)
 from gurukul_be.main import (
     ai_service_error_handler,
     app,
@@ -181,6 +185,45 @@ async def test_ai_client_sends_shared_contract_and_auth_headers() -> None:
     assert observed["url"] == "http://ai.test/internal/v1/chat/runs"
     assert isinstance(observed["body"], dict)
     assert observed["body"]["contract_version"] == "2026-01"
+
+
+@pytest.mark.asyncio
+async def test_ai_speech_client_forwards_text_and_returns_mp3_bytes() -> None:
+    observed: dict[str, object] = {}
+
+    def handle_request(request: httpx.Request) -> httpx.Response:
+        observed["authorization"] = request.headers["Authorization"]
+        observed["request_id"] = request.headers["X-Request-ID"]
+        observed["url"] = str(request.url)
+        observed["body"] = json.loads(request.content)
+        return httpx.Response(
+            200,
+            content=b"mp3-audio",
+            headers={"Content-Type": "audio/mpeg"},
+            request=request,
+        )
+
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(handle_request)
+    ) as client:
+        audio = await run_ai_speech(
+            "A teacher explanation.",
+            client,
+            Settings.model_validate(
+                {
+                    "AI_SERVICE_URL": "http://ai.test",
+                    "AI_SERVICE_AUTH_KEY": "local-test-key",
+                    "AI_SPEECH_TIMEOUT_SECONDS": 45,
+                }
+            ),
+        )
+
+    assert audio == b"mp3-audio"
+    assert observed["authorization"] == "Bearer local-test-key"
+    assert observed["url"] == "http://ai.test/internal/v1/audio/speech"
+    assert isinstance(observed["request_id"], str)
+    assert observed["request_id"]
+    assert observed["body"] == {"text": "A teacher explanation."}
 
 
 @pytest.mark.asyncio

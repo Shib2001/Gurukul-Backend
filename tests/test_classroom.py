@@ -11,6 +11,10 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+import gurukul_be.api.v1.classroom as classroom_api
+from gurukul_be.api.v1.auth import get_current_student
+from gurukul_be.db.session import get_db
+from gurukul_be.integrations.ai_client import get_ai_http_client
 from gurukul_be.main import app
 from gurukul_be.models.classroom import (
     ClassroomMCQ,
@@ -44,6 +48,87 @@ from gurukul_be.services.classroom import (
 )
 
 client = TestClient(app)
+
+
+def test_teacher_message_audio_endpoint_returns_generated_mp3(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    student_id = uuid4()
+    session_id = uuid4()
+    message_id = uuid4()
+    classroom = SimpleNamespace(id=session_id)
+    teacher_message = SimpleNamespace(
+        id=message_id,
+        content="Let’s learn about fractions.",
+    )
+    user = cast(User, SimpleNamespace(id=student_id))
+    ai_client = cast(object, object())
+    database = SimpleNamespace(scalar=AsyncMock(return_value=teacher_message))
+    get_owned_session = AsyncMock(return_value=classroom)
+    synthesize_speech = AsyncMock(return_value=b"generated-mp3")
+
+    async def override_ai_http_client():
+        yield ai_client
+
+    monkeypatch.setattr(classroom_api, "_get_owned_session", get_owned_session)
+    monkeypatch.setattr(classroom_api, "run_ai_speech", synthesize_speech)
+    app.dependency_overrides[get_current_student] = lambda: user
+    app.dependency_overrides[get_db] = lambda: cast(AsyncSession, database)
+    app.dependency_overrides[get_ai_http_client] = override_ai_http_client
+    try:
+        response = client.post(
+            f"/api/v1/classroom/sessions/{session_id}/messages/{message_id}/audio"
+        )
+        audio_schema = client.get("/openapi.json").json()["paths"][
+            "/api/v1/classroom/sessions/{session_id}/messages/{message_id}/audio"
+        ]["post"]["responses"]["200"]["content"]["audio/mpeg"]["schema"]
+    finally:
+        app.dependency_overrides.pop(get_current_student, None)
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_ai_http_client, None)
+
+    assert response.status_code == 200
+    assert response.content == b"generated-mp3"
+    assert response.headers["content-type"] == "audio/mpeg"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert audio_schema == {"type": "string", "format": "binary"}
+    get_owned_session.assert_awaited_once()
+    synthesize_speech.assert_awaited_once_with(
+        teacher_message.content,
+        ai_client,
+    )
+
+
+def test_teacher_message_audio_endpoint_hides_non_teacher_messages(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session_id = uuid4()
+    message_id = uuid4()
+    classroom = SimpleNamespace(id=session_id)
+    user = cast(User, SimpleNamespace(id=uuid4()))
+    database = SimpleNamespace(scalar=AsyncMock(return_value=None))
+
+    async def override_ai_http_client():
+        yield cast(object, object())
+
+    monkeypatch.setattr(
+        classroom_api,
+        "_get_owned_session",
+        AsyncMock(return_value=classroom),
+    )
+    app.dependency_overrides[get_current_student] = lambda: user
+    app.dependency_overrides[get_db] = lambda: cast(AsyncSession, database)
+    app.dependency_overrides[get_ai_http_client] = override_ai_http_client
+    try:
+        response = client.post(
+            f"/api/v1/classroom/sessions/{session_id}/messages/{message_id}/audio"
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_student, None)
+        app.dependency_overrides.pop(get_db, None)
+        app.dependency_overrides.pop(get_ai_http_client, None)
+
+    assert response.status_code == 404
 
 
 @pytest.mark.asyncio

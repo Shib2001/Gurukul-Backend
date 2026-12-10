@@ -3,14 +3,20 @@ import uuid
 from collections import defaultdict
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from gurukul_be.api.responses import success_response
 from gurukul_be.api.v1.auth import get_current_student
 from gurukul_be.db.session import get_db
-from gurukul_be.integrations.ai_client import AIServiceError
+from gurukul_be.integrations.ai_client import (
+    AIServiceError,
+    get_ai_http_client,
+    run_ai_speech,
+)
 from gurukul_be.models.classroom import (
     ClassroomMCQ,
     ClassroomMCQAnswer,
@@ -179,6 +185,52 @@ async def send_message(
     except RuntimeError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(error)) from error
     return success_response(result, status.HTTP_200_OK)
+
+
+@router.post(
+    "/sessions/{session_id}/messages/{message_id}/audio",
+    response_class=Response,
+    responses={
+        200: {
+            "content": {
+                "audio/mpeg": {
+                    "schema": {"type": "string", "format": "binary"}
+                }
+            },
+            "description": "Generated speech audio for the teacher message.",
+        }
+    },
+)
+async def get_teacher_message_audio(
+    session_id: uuid.UUID,
+    message_id: uuid.UUID,
+    user: Annotated[User, Depends(get_current_student)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    ai_client: Annotated[httpx.AsyncClient, Depends(get_ai_http_client)],
+) -> Response:
+    classroom = await _get_owned_session(db, user, session_id)
+    teacher_message = await db.scalar(
+        select(ClassroomMessage).where(
+            ClassroomMessage.id == message_id,
+            ClassroomMessage.session_id == classroom.id,
+            ClassroomMessage.role == "teacher",
+            ClassroomMessage.status == "completed",
+        )
+    )
+    if teacher_message is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            detail="Completed teacher message not found",
+        )
+    audio = await run_ai_speech(teacher_message.content, ai_client)
+    return Response(
+        content=audio,
+        media_type="audio/mpeg",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.post(
