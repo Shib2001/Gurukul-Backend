@@ -105,6 +105,16 @@ def test_ai_contract_accepts_grade_string_and_bounded_math_request() -> None:
     assert request.limits.max_output_tokens == 700
 
 
+def test_ai_contract_accepts_english_teacher_and_subject_ids() -> None:
+    request = valid_ai_request(
+        teacher_bot_id="teacher_english",
+        subject_id="subject_english",
+    )
+
+    assert request.teacher_bot_id == "teacher_english"
+    assert request.subject_id == "subject_english"
+
+
 def test_ai_lesson_start_requires_no_prior_messages_or_lesson_state() -> None:
     request = valid_ai_request(
         operation="lesson_start",

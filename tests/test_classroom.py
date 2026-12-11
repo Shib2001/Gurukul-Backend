@@ -179,8 +179,83 @@ def test_classroom_catalog() -> None:
         "data": {
             "subject": "Mathematics",
             "teacher_name": "Math Teacher",
+            "subjects": [
+                {"subject": "Mathematics", "teacher_name": "Math Teacher"},
+                {"subject": "Science", "teacher_name": "Science Teacher"},
+                {"subject": "English", "teacher_name": "English Teacher"},
+            ],
         },
     }
+
+
+def test_science_session_request_routes_to_science_teacher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    student = cast(User, SimpleNamespace(id=uuid4()))
+    session_id = uuid4()
+    classroom = SimpleNamespace(
+        id=session_id,
+        subject="Science",
+        grade_level="5",
+        teacher_name="Science Teacher",
+        lesson_topic="Living Things",
+        lesson_position=1,
+        interaction_state="lesson",
+        status="active",
+    )
+    get_or_create = AsyncMock(return_value=classroom)
+    monkeypatch.setattr(classroom_api, "get_or_create_session", get_or_create)
+    database = cast(AsyncSession, AsyncMock())
+    app.dependency_overrides[get_current_student] = lambda: student
+    app.dependency_overrides[get_db] = lambda: database
+    try:
+        response = client.post(
+            "/api/v1/classroom/sessions",
+            json={"subject": "Science", "grade_level": "5"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_student, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["subject"] == "Science"
+    assert response.json()["data"]["teacher_name"] == "Science Teacher"
+    get_or_create.assert_awaited_once_with(database, student, "5", "Science")
+
+
+def test_english_session_request_routes_to_english_teacher(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    student = cast(User, SimpleNamespace(id=uuid4()))
+    session_id = uuid4()
+    classroom = SimpleNamespace(
+        id=session_id,
+        subject="English",
+        grade_level="5",
+        teacher_name="English Teacher",
+        lesson_topic="Writing Clear Sentences",
+        lesson_position=1,
+        interaction_state="lesson",
+        status="active",
+    )
+    get_or_create = AsyncMock(return_value=classroom)
+    monkeypatch.setattr(classroom_api, "get_or_create_session", get_or_create)
+    database = cast(AsyncSession, AsyncMock())
+    app.dependency_overrides[get_current_student] = lambda: student
+    app.dependency_overrides[get_db] = lambda: database
+    try:
+        response = client.post(
+            "/api/v1/classroom/sessions",
+            json={"subject": "English", "grade_level": "5"},
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_student, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 200
+    assert response.json()["data"]["subject"] == "English"
+    assert response.json()["data"]["teacher_name"] == "English Teacher"
+    get_or_create.assert_awaited_once_with(database, student, "5", "English")
 
 
 def test_classroom_turn_builds_the_shared_ai_request_contract() -> None:
@@ -195,6 +270,7 @@ def test_classroom_turn_builds_the_shared_ai_request_contract() -> None:
     classroom = ClassroomSession(
         id=uuid4(),
         student_id=student_id,
+        subject="Mathematics",
         grade_level="5",
         lesson_topic="Fractions",
         lesson_position=1,
@@ -218,8 +294,86 @@ def test_classroom_turn_builds_the_shared_ai_request_contract() -> None:
     assert request.operation == "lesson_turn"
     assert request.messages[-1].content == "How do I add unlike fractions?"
     assert request.lesson_state is not None
-    assert request.lesson_state["topic"] == "Fractions"
+
+
+def test_science_classroom_turn_uses_science_agent_contract() -> None:
+    student_id = uuid4()
+    user = User(
+        id=student_id,
+        email="student@example.com",
+        email_normalized="student@example.com",
+        roll_number="GUR-26-000042",
+        display_name="A Student",
+    )
+    classroom = ClassroomSession(
+        id=uuid4(),
+        student_id=student_id,
+        subject="Science",
+        grade_level="5",
+        teacher_name="Science Teacher",
+        lesson_topic="Living Things",
+        lesson_position=1,
+        interaction_state="awaiting_resume",
+    )
+
+    request = _build_ai_request(
+        user,
+        classroom,
+        operation="lesson_turn",
+        idempotency_key="science-greeting",
+        messages=[
+            AIChatMessage(
+                role="user",
+                content="What are living things?",
+                created_at=datetime.now(UTC),
+            )
+        ],
+    )
+
+    assert request.subject_id == "subject_science"
+    assert request.teacher_bot_id == "teacher_science"
+    assert request.conversation_ref == str(classroom.id)
+    assert request.lesson_state["topic"] == "Living Things"
     assert request.lesson_state["interaction_state"] == "awaiting_resume"
+
+
+def test_english_classroom_turn_uses_english_agent_contract() -> None:
+    student_id = uuid4()
+    user = User(
+        id=student_id,
+        email="student@example.com",
+        email_normalized="student@example.com",
+        roll_number="GUR-26-000042",
+        display_name="A Student",
+    )
+    classroom = ClassroomSession(
+        id=uuid4(),
+        student_id=student_id,
+        subject="English",
+        grade_level="5",
+        teacher_name="English Teacher",
+        lesson_topic="Writing Clear Sentences",
+        lesson_position=1,
+    )
+
+    request = _build_ai_request(
+        user,
+        classroom,
+        operation="lesson_turn",
+        idempotency_key="english-turn",
+        messages=[
+            AIChatMessage(
+                role="user",
+                content="How do I write a clear sentence?",
+                created_at=datetime.now(UTC),
+            )
+        ],
+    )
+
+    assert request.subject_id == "subject_english"
+    assert request.teacher_bot_id == "teacher_english"
+    assert request.conversation_ref == str(classroom.id)
+    assert request.lesson_state["topic"] == "Writing Clear Sentences"
 
 
 @pytest.mark.parametrize(
@@ -422,6 +576,7 @@ async def test_end_lesson_command_saves_ai_quiz_at_position_five(
     classroom = ClassroomSession(
         id=uuid4(),
         student_id=student_id,
+        subject="Mathematics",
         grade_level="5",
         lesson_topic="Fractions",
         lesson_position=5,
@@ -567,6 +722,7 @@ async def test_end_lesson_command_reports_when_ai_does_not_finish_quiz(
     classroom = ClassroomSession(
         id=uuid4(),
         student_id=student_id,
+        subject="Mathematics",
         grade_level="5",
         lesson_topic="Fractions",
         lesson_position=5,

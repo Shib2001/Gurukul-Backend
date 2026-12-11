@@ -28,7 +28,7 @@ from gurukul_be.schemas.practice import (
     PracticeSubmitRequest,
 )
 
-SECONDS_PER_QUESTION = 60
+SECONDS_PER_QUESTION = 30
 
 
 async def create_attempt(

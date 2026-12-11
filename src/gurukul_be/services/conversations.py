@@ -43,6 +43,33 @@ from gurukul_be.schemas.internal_ai import (
 )
 
 
+def _internal_teacher_ids(
+    teacher: TeacherBot, subject: Subject
+) -> tuple[
+    Literal["teacher_math", "teacher_science", "teacher_english"],
+    Literal["subject_math", "subject_science", "subject_english"],
+]:
+    if (
+        teacher.id == "teacher_math"
+        and subject.id == "subject_math"
+        and subject.slug == "mathematics"
+    ):
+        return "teacher_math", "subject_math"
+    if (
+        teacher.id == "teacher_science"
+        and subject.id == "subject_science"
+        and subject.slug == "science"
+    ):
+        return "teacher_science", "subject_science"
+    if (
+        teacher.id == "teacher_english"
+        and subject.id == "subject_english"
+        and subject.slug == "english"
+    ):
+        return "teacher_english", "subject_english"
+    raise RuntimeError("Persisted conversation catalog records are unsupported")
+
+
 class ChatSubmissionResult:
     def __init__(
         self, response: ChatTurnResponse | LessonStartResponse, status_code: int
@@ -212,10 +239,14 @@ async def create_conversation(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="The selected subject is not available",
         )
-    if teacher.id != "teacher_math" or subject.slug != "mathematics":
+    if (teacher.id, subject.slug) not in {
+        ("teacher_math", "mathematics"),
+        ("teacher_science", "science"),
+        ("teacher_english", "english"),
+    }:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="The first lesson slice currently supports Mathematics only",
+            detail="The selected subject is not supported for lessons",
         )
     grade = _student_grade(student)
     if not teacher.min_grade <= grade <= teacher.max_grade:
@@ -375,14 +406,15 @@ async def _execute_lesson_run(
 ) -> AIChatRunResponse:
     grade = _student_grade(student)
     language = student.profile.preferred_language if student.profile else "en"
+    teacher_bot_id, subject_id = _internal_teacher_ids(teacher, subject)
     ai_request = AIChatRunRequest(
         request_id=request_id,
         idempotency_key=idempotency_key,
         operation=operation,
         user_ref=str(student.id),
         conversation_ref=str(conversation.id),
-        teacher_bot_id="teacher_math",
-        subject_id="subject_math",
+        teacher_bot_id=teacher_bot_id,
+        subject_id=subject_id,
         student_context=AIStudentContext(
             grade_level=str(grade),
             language=language,
@@ -614,10 +646,14 @@ async def submit_chat_message(
             status_code=status.HTTP_409_CONFLICT,
             detail="The teacher for this conversation is no longer available",
         )
-    if teacher.id != "teacher_math" or subject.slug != "mathematics":
+    if (teacher.id, subject.slug) not in {
+        ("teacher_math", "mathematics"),
+        ("teacher_science", "science"),
+        ("teacher_english", "english"),
+    }:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="This chat slice currently supports the Mathematics teacher only",
+            detail="This subject is not supported for lessons",
         )
 
     grade = _student_grade(student)

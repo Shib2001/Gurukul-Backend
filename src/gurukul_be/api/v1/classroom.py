@@ -26,6 +26,7 @@ from gurukul_be.models.classroom import (
 from gurukul_be.models.identity import User
 from gurukul_be.schemas.classroom import (
     ClassroomCatalogData,
+    ClassroomCatalogSubject,
     ClassroomMessageData,
     ClassroomSessionCreateRequest,
     ClassroomSessionData,
@@ -50,7 +51,24 @@ router = APIRouter(prefix="/classroom", tags=["classroom"])
 @router.get("/catalog", response_model=ApiResponse[ClassroomCatalogData])
 async def get_catalog() -> dict[str, object]:
     return success_response(
-        {"subject": "Mathematics", "teacher_name": "Math Teacher"},
+        {
+            "subject": "Mathematics",
+            "teacher_name": "Math Teacher",
+            "subjects": [
+                ClassroomCatalogSubject(
+                    subject="Mathematics",
+                    teacher_name="Math Teacher",
+                ),
+                ClassroomCatalogSubject(
+                    subject="Science",
+                    teacher_name="Science Teacher",
+                ),
+                ClassroomCatalogSubject(
+                    subject="English",
+                    teacher_name="English Teacher",
+                ),
+            ],
+        },
         status.HTTP_200_OK,
     )
 
@@ -61,7 +79,12 @@ async def open_session(
     user: Annotated[User, Depends(get_current_student)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> dict[str, object]:
-    classroom = await get_or_create_session(db, user, request.grade_level)
+    classroom = await get_or_create_session(
+        db,
+        user,
+        request.grade_level,
+        request.subject,
+    )
     return success_response(
         {
             "id": classroom.id,

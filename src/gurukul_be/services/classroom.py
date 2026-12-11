@@ -23,6 +23,18 @@ from gurukul_be.schemas.internal_ai import (
 )
 
 END_LESSON_MIN_POSITION = 5
+CLASSROOM_SUBJECTS: dict[
+    str,
+    tuple[
+        Literal["teacher_math", "teacher_science", "teacher_english"],
+        Literal["subject_math", "subject_science", "subject_english"],
+        str,
+    ],
+] = {
+    "Mathematics": ("teacher_math", "subject_math", "Math Teacher"),
+    "Science": ("teacher_science", "subject_science", "Science Teacher"),
+    "English": ("teacher_english", "subject_english", "English Teacher"),
+}
 logger = logging.getLogger(__name__)
 
 
@@ -46,12 +58,16 @@ async def get_or_create_session(
     session: AsyncSession,
     user: User,
     grade_level: str,
+    subject: str = "Mathematics",
 ) -> ClassroomSession:
+    if subject not in CLASSROOM_SUBJECTS:
+        raise ValueError(f"Unsupported classroom subject: {subject}")
+    _teacher_id, _subject_id, teacher_name = CLASSROOM_SUBJECTS[subject]
     statement = (
         select(ClassroomSession)
         .where(
             ClassroomSession.student_id == user.id,
-            ClassroomSession.subject == "Mathematics",
+            ClassroomSession.subject == subject,
             ClassroomSession.grade_level == grade_level,
             ClassroomSession.status == "active",
         )
@@ -65,9 +81,9 @@ async def get_or_create_session(
 
     classroom = ClassroomSession(
         student_id=user.id,
-        subject="Mathematics",
+        subject=subject,
         grade_level=grade_level,
-        teacher_name="Math Teacher",
+        teacher_name=teacher_name,
         lesson_topic="Introduction",
         lesson_position=0,
     )
@@ -426,8 +442,8 @@ def _build_ai_request(
         operation=operation,
         user_ref=str(user.id),
         conversation_ref=str(classroom.id),
-        teacher_bot_id="teacher_math",
-        subject_id="subject_math",
+        teacher_bot_id=CLASSROOM_SUBJECTS[classroom.subject][0],
+        subject_id=CLASSROOM_SUBJECTS[classroom.subject][1],
         student_context=AIStudentContext(
             grade_level=classroom.grade_level,
             language=(user.profile.preferred_language if user.profile else "en"),

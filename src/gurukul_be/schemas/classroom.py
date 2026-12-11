@@ -5,13 +5,19 @@ from pydantic import BaseModel, Field
 
 
 class ClassroomSessionCreateRequest(BaseModel):
-    subject: Literal["Mathematics"] = "Mathematics"
+    subject: Literal["Mathematics", "Science", "English"] = "Mathematics"
     grade_level: str = Field(pattern=r"^(?:[1-9]|10)$")
 
 
+class ClassroomCatalogSubject(BaseModel):
+    subject: Literal["Mathematics", "Science", "English"]
+    teacher_name: str
+
+
 class ClassroomCatalogData(BaseModel):
-    subject: Literal["Mathematics"] = "Mathematics"
-    teacher_name: str = "Math Teacher"
+    subject: Literal["Mathematics"]
+    teacher_name: str
+    subjects: list[ClassroomCatalogSubject]
 
 
 class ClassroomCitation(BaseModel):

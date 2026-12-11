@@ -508,7 +508,7 @@ supported by the subject's teacher.
 - `POST /api/v1/quiz/attempts` creates a quiz. `subject_id` and
   `grade_level` are required; `question_count` is optional and defaults to 5
   (allowed values: 1 through 10).
-  Each question gets 60 seconds. The response includes `duration_seconds`,
+  Each question gets 30 seconds. The response includes `duration_seconds`,
   `started_at`, and `expires_at`; the timer begins after the generated quiz is
   ready.
   Use the UUID in the `id` field returned by `GET /api/v1/subjects`; it is
@@ -562,3 +562,22 @@ supported by the subject's teacher.
 Use the existing authenticated `GET /api/v1/subjects` endpoint to populate the
 subject selection UI. Attempt IDs and question IDs are UUIDs returned in the
 API response.
+
+## Classroom Subject Teachers
+
+The existing subject catalog and classroom APIs support Mathematics, Science,
+and English; no additional public endpoints are required.
+`GET /api/v1/subjects` lists the enabled teachers. Start or resume a subject-specific
+classroom by calling `POST /api/v1/classroom/sessions` with `subject` set to
+`Mathematics`, `Science`, or `English` and the student's `grade_level`. The
+response includes the teacher-specific lesson topic and session ID.
+
+An active session is scoped to student, subject, and grade. History, lesson
+position, interaction state, generated quizzes, and AI conversation context
+are loaded from that session, so switching subjects never mixes their lesson
+memory. Continue using the same session messages, history, MCQ-answer, and
+audio endpoints for any teacher.
+
+The independent `/api/v1/quiz/attempts` practice quiz currently remains
+Mathematics-only; Science and English lessons generate their end-of-lesson MCQs
+through the existing classroom flow.

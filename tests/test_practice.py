@@ -2,7 +2,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
@@ -19,6 +19,7 @@ from gurukul_be.schemas.practice import (
     PracticeAnswerCreate,
     PracticeAttemptCreate,
     PracticeAttemptRetake,
+    PracticeOptionData,
     PracticeSubmitRequest,
     PracticeSubmittedAnswer,
 )
@@ -87,6 +88,80 @@ def test_quiz_question_count_has_friendly_validation_error(count: int) -> None:
     assert error.value.errors()[0]["msg"] == (
         "Choose a question count from 1 to 10."
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("question_count", [1, 5, 10])
+async def test_attempt_timer_is_30_seconds_per_question(
+    question_count: int,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    subject = SimpleNamespace(
+        id="subject_math",
+        public_id=uuid4(),
+        slug="mathematics",
+    )
+    teacher = SimpleNamespace(
+        id="teacher_math",
+        min_grade=1,
+        max_grade=10,
+    )
+    session_db = SimpleNamespace(
+        execute=AsyncMock(
+            return_value=SimpleNamespace(
+                one_or_none=lambda: (subject, teacher),
+            )
+        ),
+        add=Mock(),
+        flush=AsyncMock(),
+        commit=AsyncMock(),
+    )
+    citation_id = "math-source"
+    mcqs = [
+        SimpleNamespace(
+            hint="Use the numbers in the question.",
+            citation_ids=[citation_id],
+            question=f"Practice question {index}",
+            options=[PracticeOptionData(id="A", text="Answer")],
+            correct_option_id="A",
+            explanation="This is the answer.",
+        )
+        for index in range(question_count)
+    ]
+    monkeypatch.setattr(
+        "gurukul_be.services.practice.create_chat_run",
+        AsyncMock(
+            return_value=SimpleNamespace(
+                status="completed",
+                lesson_progress=SimpleNamespace(phase="completed"),
+                mcqs=mcqs,
+                citations=[{"source_id": citation_id}],
+            )
+        ),
+    )
+    expected_response = object()
+    monkeypatch.setattr(
+        "gurukul_be.services.practice.get_attempt",
+        AsyncMock(return_value=expected_response),
+    )
+
+    response = await create_attempt(
+        cast(AsyncSession, session_db),
+        SimpleNamespace(id=uuid4(), profile=None),
+        PracticeAttemptCreate(
+            subject_id=subject.public_id,
+            grade_level=5,
+            question_count=question_count,
+        ),
+    )
+
+    attempt = session_db.add.call_args_list[0].args[0]
+    assert response is expected_response
+    assert attempt.duration_seconds == question_count * 30
+    assert attempt.expires_at - attempt.started_at == timedelta(
+        seconds=question_count * 30
+    )
+    session_db.commit.assert_awaited_once()
 
 
 def test_quiz_create_endpoint_returns_friendly_count_error() -> None:
