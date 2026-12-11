@@ -92,17 +92,30 @@ def test_quiz_question_count_has_friendly_validation_error(count: int) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("question_count", [1, 5, 10])
+@pytest.mark.parametrize(
+    ("subject_id", "subject_slug", "teacher_id", "subject_name"),
+    [
+        ("subject_math", "mathematics", "teacher_math", "Mathematics"),
+        ("subject_science", "science", "teacher_science", "Science"),
+        ("subject_english", "english", "teacher_english", "English"),
+    ],
+)
 async def test_attempt_timer_is_30_seconds_per_question(
     question_count: int,
+    subject_id: str,
+    subject_slug: str,
+    teacher_id: str,
+    subject_name: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     subject = SimpleNamespace(
-        id="subject_math",
+        id=subject_id,
         public_id=uuid4(),
-        slug="mathematics",
+        slug=subject_slug,
+        name=subject_name,
     )
     teacher = SimpleNamespace(
-        id="teacher_math",
+        id=teacher_id,
         min_grade=1,
         max_grade=10,
     )
@@ -116,7 +129,7 @@ async def test_attempt_timer_is_30_seconds_per_question(
         flush=AsyncMock(),
         commit=AsyncMock(),
     )
-    citation_id = "math-source"
+    citation_id = f"{subject_slug}-source"
     mcqs = [
         SimpleNamespace(
             hint="Use the numbers in the question.",
@@ -128,17 +141,15 @@ async def test_attempt_timer_is_30_seconds_per_question(
         )
         for index in range(question_count)
     ]
-    monkeypatch.setattr(
-        "gurukul_be.services.practice.create_chat_run",
-        AsyncMock(
-            return_value=SimpleNamespace(
-                status="completed",
-                lesson_progress=SimpleNamespace(phase="completed"),
-                mcqs=mcqs,
-                citations=[{"source_id": citation_id}],
-            )
-        ),
+    ai_call = AsyncMock(
+        return_value=SimpleNamespace(
+            status="completed",
+            lesson_progress=SimpleNamespace(phase="completed"),
+            mcqs=mcqs,
+            citations=[{"source_id": citation_id}],
+        )
     )
+    monkeypatch.setattr("gurukul_be.services.practice.create_chat_run", ai_call)
     expected_response = object()
     monkeypatch.setattr(
         "gurukul_be.services.practice.get_attempt",
@@ -157,6 +168,16 @@ async def test_attempt_timer_is_30_seconds_per_question(
 
     attempt = session_db.add.call_args_list[0].args[0]
     assert response is expected_response
+    ai_request = ai_call.await_args.args[0]
+    assert ai_request.teacher_bot_id == teacher_id
+    assert ai_request.subject_id == subject_id
+    assert ai_request.messages[0].content == (
+        f"Generate exactly {question_count} independent {subject_name} practice "
+        "questions for grade 5."
+    )
+    assert ai_request.lesson_state["topic"] == (
+        f"Grade 5 {subject_name} curriculum topics, concepts, and worked examples"
+    )
     assert attempt.duration_seconds == question_count * 30
     assert attempt.expires_at - attempt.started_at == timedelta(
         seconds=question_count * 30
@@ -611,13 +632,13 @@ async def test_timeout_submission_finalizes_saved_answer_payload() -> None:
 
 
 @pytest.mark.asyncio
-async def test_create_attempt_rejects_subject_without_indexed_content() -> None:
+async def test_create_attempt_rejects_subject_with_mismatched_teacher() -> None:
     session_db = SimpleNamespace(
         execute=AsyncMock(
             return_value=SimpleNamespace(
                 one_or_none=lambda: (
-                    SimpleNamespace(id="subject_science", slug="science"),
-                    SimpleNamespace(id="teacher_science", min_grade=1, max_grade=10),
+                    SimpleNamespace(id="subject_english", slug="english"),
+                    SimpleNamespace(id="teacher_math", min_grade=1, max_grade=10),
                 )
             )
         )

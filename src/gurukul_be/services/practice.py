@@ -1,5 +1,6 @@
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException, status
@@ -29,6 +30,17 @@ from gurukul_be.schemas.practice import (
 )
 
 SECONDS_PER_QUESTION = 30
+PRACTICE_SUBJECTS: dict[
+    tuple[str, str],
+    tuple[
+        Literal["teacher_math", "teacher_science", "teacher_english"],
+        Literal["subject_math", "subject_science", "subject_english"],
+    ],
+] = {
+    ("mathematics", "teacher_math"): ("teacher_math", "subject_math"),
+    ("science", "teacher_science"): ("teacher_science", "subject_science"),
+    ("english", "teacher_english"): ("teacher_english", "subject_english"),
+}
 
 
 async def create_attempt(
@@ -55,13 +67,11 @@ async def create_attempt(
             detail="The selected subject is not available",
         )
     subject, teacher = subject_and_teacher
-    if subject.slug != "mathematics" or teacher.id != "teacher_math":
+    ai_subject = PRACTICE_SUBJECTS.get((subject.slug, teacher.id))
+    if ai_subject is None:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(
-                "Independent practice currently supports Mathematics only "
-                "because it is the only subject with indexed lesson material."
-            ),
+            detail="The selected subject is not supported for independent practice.",
         )
     if not teacher.min_grade <= request.grade_level <= teacher.max_grade:
         raise HTTPException(
@@ -71,7 +81,7 @@ async def create_attempt(
 
     request_id = str(uuid4())
     grade_topic = (
-        f"Grade {request.grade_level} Mathematics curriculum topics, "
+        f"Grade {request.grade_level} {subject.name} curriculum topics, "
         "concepts, and worked examples"
     )
     ai_request = AIChatRunRequest(
@@ -80,8 +90,8 @@ async def create_attempt(
         operation="lesson_turn",
         user_ref=str(student.id),
         conversation_ref=str(uuid4()),
-        teacher_bot_id=teacher.id,
-        subject_id="subject_math",
+        teacher_bot_id=ai_subject[0],
+        subject_id=ai_subject[1],
         student_context=AIStudentContext(
             grade_level=str(request.grade_level),
             language=(
@@ -95,7 +105,7 @@ async def create_attempt(
                 role="user",
                 content=(
                     f"Generate exactly {request.question_count} independent "
-                    f"Mathematics practice questions for grade "
+                    f"{subject.name} practice questions for grade "
                     f"{request.grade_level}."
                 ),
                 created_at=datetime.now(UTC),

@@ -501,9 +501,9 @@ when the planner API contract changes.
 
 All practice endpoints require a student Bearer access token. Attempts and
 questions are private to the authenticated student and are separate from
-classroom lesson sessions. For now, only Mathematics is supported because it
-is the only subject with indexed lesson material. The requested grade must be
-supported by the subject's teacher.
+classroom lesson sessions. Mathematics, Science, and English are supported
+using their respective indexed curriculum material. The requested grade must
+be supported by the subject's teacher.
 
 - `POST /api/v1/quiz/attempts` creates a quiz. `subject_id` and
   `grade_level` are required; `question_count` is optional and defaults to 5
@@ -578,6 +578,5 @@ are loaded from that session, so switching subjects never mixes their lesson
 memory. Continue using the same session messages, history, MCQ-answer, and
 audio endpoints for any teacher.
 
-The independent `/api/v1/quiz/attempts` practice quiz currently remains
-Mathematics-only; Science and English lessons generate their end-of-lesson MCQs
-through the existing classroom flow.
+The independent `/api/v1/quiz/attempts` practice quiz supports Mathematics,
+Science, and English with subject-specific indexed curriculum material.
