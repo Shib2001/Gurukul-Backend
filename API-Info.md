@@ -580,3 +580,41 @@ audio endpoints for any teacher.
 
 The independent `/api/v1/quiz/attempts` practice quiz supports Mathematics,
 Science, and English with subject-specific indexed curriculum material.
+
+## Dashboard Learning and Marks APIs
+
+These authenticated read-only endpoints supply the dashboard's latest learning
+cards and marks charts. They use classroom lesson messages, classroom MCQ
+answers, and completed independent practice attempts belonging to the signed-in
+student.
+
+### Latest classroom learning
+
+- **Method and path:** `GET /api/v1/dashboard/current-lessons`
+- **Purpose:** Return the newest saved classroom lesson with a completed
+  teacher response for each supported subject.
+- **Response data:** An array containing `session_id`, `subject_slug`,
+  `subject_name`, `lesson_topic`, `lesson_position`, `summary`, and
+  `learned_at`. `summary` is the latest teacher response, whitespace-normalized
+  and truncated to 320 characters. Subjects with no saved teacher response are
+  omitted.
+- **Errors:** `401 Unauthorized` when the access token is missing or invalid.
+
+### Marks analytics
+
+- **Method and path:** `GET /api/v1/dashboard/marks?period=weekly`
+- **Query:** `period` is `weekly` (default) or `monthly`.
+- **Purpose:** Return chart points for Mathematics, Science, and English, plus
+  the all-time overall average used by the dashboard pie chart.
+- **Response data:** `period`, a `subjects` array (each subject has `subject_slug`,
+  `subject_name`, and `points`), `overall_average`, and
+  `overall_assessment_count`. Each point contains its ISO `period_start`, chart
+  `label`, `marks` (0-100 or `null` when the bucket has no marks), and
+  `assessment_count`.
+- Weekly points are the current UTC Monday-through-Sunday week. Monthly points
+  cover the current month and the preceding five calendar months. Bucket marks
+  are weighted by question count and combine completed independent practice
+  attempts with classroom MCQ answers. `overall_average` is the mean of each
+  assessed subject's all-time percentage; it is `null` until there are results.
+- **Errors:** `401 Unauthorized` when the access token is missing or invalid;
+  `422 Unprocessable Entity` for unsupported `period` values.

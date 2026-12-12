@@ -11,6 +11,7 @@ from gurukul_be.api.responses import success_response
 from gurukul_be.api.v1.auth import router as auth_router
 from gurukul_be.api.v1.classroom import router as classroom_router
 from gurukul_be.api.v1.conversations import router as learning_router
+from gurukul_be.api.v1.dashboard import router as dashboard_router
 from gurukul_be.api.v1.planner import router as planner_router
 from gurukul_be.api.v1.practice import router as practice_router
 from gurukul_be.core.config import get_settings
@@ -163,6 +164,7 @@ app.add_middleware(
 app.include_router(auth_router, prefix=get_settings().API_V1_PREFIX)
 app.include_router(learning_router, prefix=get_settings().API_V1_PREFIX)
 app.include_router(classroom_router, prefix=get_settings().API_V1_PREFIX)
+app.include_router(dashboard_router, prefix=get_settings().API_V1_PREFIX)
 app.include_router(planner_router, prefix=get_settings().API_V1_PREFIX)
 app.include_router(practice_router, prefix=get_settings().API_V1_PREFIX)
 
