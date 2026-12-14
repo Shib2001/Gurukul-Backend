@@ -33,3 +33,23 @@ class MarksAnalyticsData(BaseModel):
     subjects: list[SubjectMarksData]
     overall_average: int | None = Field(default=None, ge=0, le=100)
     overall_assessment_count: int = Field(ge=0)
+
+
+class ReportCardStudentData(BaseModel):
+    display_name: str
+    grade_level: str | None
+    roll_number: str
+
+
+class ReportCardSubjectData(SubjectMarksData):
+    period_average: int | None = Field(default=None, ge=0, le=100)
+
+
+class ReportCardData(BaseModel):
+    period: Literal["weekly", "monthly"]
+    student: ReportCardStudentData
+    subjects: list[ReportCardSubjectData]
+    improvement_note: str
+    overall_average: int | None = Field(default=None, ge=0, le=100)
+    overall_grade: str | None
+    assessment_count: int = Field(ge=0)

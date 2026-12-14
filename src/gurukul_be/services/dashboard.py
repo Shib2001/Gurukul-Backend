@@ -13,11 +13,15 @@ from gurukul_be.models.classroom import (
     ClassroomMessage,
     ClassroomSession,
 )
+from gurukul_be.models.identity import User
 from gurukul_be.models.practice import PracticeAttempt
 from gurukul_be.schemas.dashboard import (
     CurrentLessonData,
     MarkPointData,
     MarksAnalyticsData,
+    ReportCardData,
+    ReportCardStudentData,
+    ReportCardSubjectData,
     SubjectMarksData,
 )
 
@@ -329,4 +333,96 @@ async def get_marks_analytics(
             else None
         ),
         overall_assessment_count=all_time_assessment_count,
+    )
+
+
+def _report_grade(average: int | None) -> str | None:
+    if average is None:
+        return None
+    if average >= 90:
+        return "A+"
+    if average >= 80:
+        return "A"
+    if average >= 70:
+        return "B"
+    if average >= 60:
+        return "C"
+    if average >= 50:
+        return "D"
+    return "F"
+
+
+def _report_improvement_note(subjects: list[ReportCardSubjectData]) -> str:
+    ranked_subjects = sorted(
+        (
+            subject
+            for subject in subjects
+            if subject.period_average is not None
+        ),
+        key=lambda subject: subject.period_average
+        if subject.period_average is not None
+        else 0,
+    )
+    if not ranked_subjects:
+        return "Complete a few quizzes to get guidance on what to practice next."
+
+    focus_subjects = ranked_subjects[:2]
+    names = " and ".join(subject.subject_name for subject in focus_subjects)
+    average = sum(
+        subject.period_average
+        for subject in focus_subjects
+        if subject.period_average is not None
+    ) / len(focus_subjects)
+    if average >= 80:
+        return (
+            f"You're building strong results. Keep practicing {names} to maintain "
+            "your progress."
+        )
+    return (
+        f"Give {names} a little extra practice. Revisiting recent lessons and "
+        "trying a few more questions can help strengthen your marks."
+    )
+
+
+async def get_report_card(
+    session: AsyncSession,
+    student: User,
+    period: Literal["weekly", "monthly"],
+    *,
+    today: date | None = None,
+) -> ReportCardData:
+    analytics = await get_marks_analytics(session, student.id, period, today=today)
+    report_subjects: list[ReportCardSubjectData] = []
+    assessment_count = 0
+    for subject in analytics.subjects:
+        assessed_points = [point for point in subject.points if point.marks is not None]
+        period_average = (
+            int(
+                sum(point.marks for point in assessed_points if point.marks is not None)
+                / len(assessed_points)
+                + 0.5
+            )
+            if assessed_points
+            else None
+        )
+        assessment_count += sum(point.assessment_count for point in subject.points)
+        report_subjects.append(
+            ReportCardSubjectData(
+                **subject.model_dump(),
+                period_average=period_average,
+            )
+        )
+
+    return ReportCardData(
+        period=period,
+        student=ReportCardStudentData(
+            display_name=student.display_name,
+            grade_level=student.profile.grade_level if student.profile else None,
+            roll_number=student.roll_number,
+        ),
+        subjects=report_subjects,
+        improvement_note=_report_improvement_note(report_subjects),
+        overall_average=analytics.overall_average,
+        overall_grade=_report_grade(analytics.overall_average),
+        assessment_count=assessment_count,
     )

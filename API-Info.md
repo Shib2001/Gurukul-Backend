@@ -618,3 +618,27 @@ student.
   assessed subject's all-time percentage; it is `null` until there are results.
 - **Errors:** `401 Unauthorized` when the access token is missing or invalid;
   `422 Unprocessable Entity` for unsupported `period` values.
+
+### Student report card
+
+- **Method and path:** `GET /api/v1/dashboard/report-card?period=weekly`
+- **Authentication:** Requires the signed-in student's bearer access token.
+- **Query:** `period` is `weekly` (default) or `monthly`.
+- **Purpose:** Return the data displayed on the student progress report card:
+  student name, grade, roll number, subject marks, area-of-improvement note,
+  overall grade, and assessment count.
+- **Response data:** `period`, `student` (`display_name`, `grade_level`,
+  `roll_number`), `subjects`, `improvement_note`, `overall_average`,
+  `overall_grade`, and `assessment_count`. Each subject contains
+  `subject_slug`, `subject_name`, `points`, and `period_average`. Points contain
+  `period_start`, `label`, `marks` (0-100 or `null` when no assessment was
+  recorded), and `assessment_count`.
+- Weekly points cover the current UTC Monday-through-Sunday week. Monthly points
+  cover the current month and the preceding five calendar months. Subject
+  `period_average` is the rounded average of its recorded point percentages.
+  `overall_average` and `overall_grade` use all-time marks; the report's
+  `assessment_count` includes assessments only in the selected period.
+  `overall_grade` is `A+` (90+), `A` (80-89), `B` (70-79), `C` (60-69),
+  `D` (50-59), or `F` (below 50), and is `null` when no marks exist.
+- **Errors:** `401 Unauthorized` when the access token is missing or invalid;
+  `422 Unprocessable Entity` for unsupported `period` values.
